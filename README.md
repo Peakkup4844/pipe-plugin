@@ -80,7 +80,8 @@ Supported glass: clear `GLASS`, `TINTED_GLASS`, and all 16 `*_STAINED_GLASS` blo
 # Non-stackable items (tools, armour, etc.) always move 1 per pulse.
 items-per-cycle: 32
 
-# Max tube length the search will follow (caps the pathfinding cost).
+# Max tube length: how far any glass may be from the sticky piston, following the tube.
+# Branches do not add up. A pipe may also hold at most 16 x this many glass blocks in total.
 max-pipe-length: 64
 
 # Minimum ticks between two transfers on the SAME pipe (per-pipe rate limit).
@@ -189,7 +190,9 @@ Each pulse moves a single item type; that type is routed as follows:
 - Source empty → nothing moves. Destination full → only what fits is moved; the rest goes back to the **slots it came from**, so a full destination leaves the source chest looking untouched (items are never lost or shuffled).
 - After taking items out, the pipe **re-counts the source** and only sends them on if the source really lost exactly that many. The count comes from the plugin that owns the container when it can report one (WildChests storage units), and from the block inventory otherwise. If the numbers do not add up, everything taken is put straight back, the pulse is abandoned, and that container is ignored from then on — so an odd container can cost at most one cycle, once, instead of every pulse. Destinations are checked the same way (they are only blacklisted, never "un-inserted", since taking items back that the container did in fact keep would duplicate them).
 - The pipe layout is re-scanned on **every pulse**, so edits show up immediately — including ones that fire no block event, such as WorldEdit or `/fill`. Add a piston, then its chest, and the next pulse already uses it.
-- Triggering relies on `BlockRedstoneEvent` rising-edge detection at the sticky piston. Standard redstone inputs (lever, button, repeater adjacent to the piston) work as expected.
+- Triggering relies on `BlockRedstoneEvent` rising-edge detection at the sticky piston. Standard redstone inputs work either touching the piston (lever, button, repeater, dust) or one solid block away, powering a block next to the piston — handy when item frames already cover the piston's free faces.
+- A sticky piston may touch glass of several colours (pipes built side by side). It feeds the one colour that reaches an output; if more than one does, it refuses and logs a warning.
+- A pipe that looks complete but cannot run (too long, too large, or ambiguous colours) logs one console warning with its location instead of silently doing nothing.
 - A per-pipe rate limit (`min-pulse-interval-ticks`) keeps a fast redstone clock from firing hundreds of cycles a second. A cycle also never overlaps itself — a new pulse is ignored while the previous transfer is still running.
 - A successful move plays a sound + particles at both ends (toggle with `effects`), so a working-but-empty pipe is distinguishable from a broken one.
 - A whole cycle — frame scan, take, insert, return — runs **within a single tick** whenever every container involved belongs to the region the pulse is running on, which is every pipe on Bukkit/Paper and any pipe inside one region on Folia. Nothing outside the pipe can slip into a slot mid-cycle, and a pipe answers a pulse immediately instead of several ticks later.

@@ -27,6 +27,16 @@ external-storage:
   # Logged once per class when a container turns out to be backed by a plugin's own inventory.
   foreign-inventory: "Skipping a container backed by a plugin-owned inventory ({class}); its items do not live in the block, so a pipe could destroy them. Set skip-plugin-managed-chests: false to override."
 
+# Why a sticky piston that looks like a pipe input does nothing. Each is logged once per pipe
+# (again only after the pipe has worked in between). {loc} = the sticky piston.
+discovery:
+  # {value} = max-pipe-length
+  too-long: "Pipe at {loc} is longer than max-pipe-length ({value} glass blocks from the sticky piston along the tube); it will not run until it is shortened or the limit is raised."
+  # {value} = the total glass limit (16 x max-pipe-length)
+  too-large: "Pipe at {loc} has more than {value} connected glass blocks in total (limit = 16 x max-pipe-length); it will not run. Check for same-coloured pipes that touch and merge into one."
+  # {value} = the glass colours involved
+  mixed-colours: "Sticky piston at {loc} touches pipes of several colours that each reach an output ({value}), so it cannot tell which pipe it feeds; it will not run. Keep only one pipe colour touching this sticky piston."
+
 # Warnings from the item-transfer pipeline. Each is logged with the underlying error.
 transfer:
   frame-scan-failed: "Failed scanning item frames in a region; those filters are ignored this pulse"

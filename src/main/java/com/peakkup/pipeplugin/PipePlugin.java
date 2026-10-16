@@ -38,7 +38,8 @@ public final class PipePlugin extends JavaPlugin {
                 new ItemTransferService(regions, pipeConfig, router, lang, containers);
 
         getServer().getPluginManager().registerEvents(
-                new RedstoneTriggerListener(foliaLib, registry, discovery, transferService, pipeConfig), this);
+                new RedstoneTriggerListener(foliaLib, registry, discovery, transferService, pipeConfig,
+                        lang, getLogger()), this);
         getServer().getPluginManager().registerEvents(
                 new PistonGuardListener(registry), this);
         getServer().getPluginManager().registerEvents(

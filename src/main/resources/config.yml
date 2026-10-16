@@ -3,7 +3,10 @@
 # (only one item type is moved per pulse; see README).
 items-per-cycle: 32
 
-# Maximum pipe length (number of glass blocks the BFS will walk) to cap search cost.
+# Maximum pipe length: how far (in glass blocks, following the tube) any glass may be from the
+# sticky piston. Branches do not add up -- a sorter with many short branches only counts its longest
+# path. Separately, a pipe may hold at most 16 x this many glass blocks in total, to cap search cost.
+# A pipe over either limit does nothing and logs one warning naming its location.
 max-pipe-length: 64
 
 # Minimum ticks between two transfers on the SAME pipe (per-pipe rate limit).

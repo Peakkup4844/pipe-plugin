@@ -4,6 +4,7 @@ import com.peakkup.pipeplugin.ItemTransferService;
 import com.peakkup.pipeplugin.NetworkDiscovery;
 import com.peakkup.pipeplugin.NetworkRegistry;
 import com.peakkup.pipeplugin.PipeConfig;
+import com.peakkup.pipeplugin.PipeLang;
 import com.peakkup.pipeplugin.PipeNetwork;
 import com.tcoded.folialib.FoliaLib;
 import org.bukkit.Location;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Logger;
 
 /**
  * ตรวจจับ rising-edge ของ redstone ที่จ่ายเข้า sticky piston -> สั่งย้ายของ 1 รอบ
@@ -36,6 +38,8 @@ public final class RedstoneTriggerListener implements Listener {
     private final NetworkDiscovery discovery;
     private final ItemTransferService transferService;
     private final PipeConfig config;
+    private final PipeLang lang;
+    private final Logger log;
 
     /** สถานะของ sticky piston หนึ่งตัว — รวมไว้ก้อนเดียวเพื่อค้น map ครั้งเดียวต่อ event */
     private static final class PistonState {
@@ -50,6 +54,8 @@ public final class RedstoneTriggerListener implements Listener {
         volatile long lastFire;
         /** ยิงไปแล้วอย่างน้อยหนึ่งครั้ง (nanoTime เป็น 0/ติดลบได้ จึงใช้ 0 เป็นค่า "ยังไม่เคยยิง" ไม่ได้) */
         volatile boolean fired;
+        /** ปัญหาที่เตือนไปแล้วสำหรับท่อนี้ — เตือนครั้งเดียวต่อปัญหา ไม่สแปม console ทุก pulse */
+        volatile NetworkDiscovery.Problem reported;
     }
 
     private final Map<Location, PistonState> pistons = new ConcurrentHashMap<>();
@@ -58,44 +64,70 @@ public final class RedstoneTriggerListener implements Listener {
                                    NetworkRegistry registry,
                                    NetworkDiscovery discovery,
                                    ItemTransferService transferService,
-                                   PipeConfig config) {
+                                   PipeConfig config,
+                                   PipeLang lang,
+                                   Logger log) {
         this.foliaLib = foliaLib;
         this.registry = registry;
         this.discovery = discovery;
         this.transferService = transferService;
         this.config = config;
+        this.lang = lang;
+        this.log = log;
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onRedstone(BlockRedstoneEvent event) {
         Block block = event.getBlock();
         for (BlockFace face : NEIGHBOURS) {
-            Block candidate = (face == BlockFace.SELF) ? block : block.getRelative(face);
-            if (candidate.getType() != Material.STICKY_PISTON) {
+            Block near = (face == BlockFace.SELF) ? block : block.getRelative(face);
+            Material type = near.getType();
+            if (type == Material.STICKY_PISTON) {
+                consider(near);
                 continue;
             }
-            Location loc = candidate.getLocation();
-            // ตัวกรองราคาถูก: ข้าม sticky piston ที่ "ไม่มีทางเป็นท่อ" (ไม่ใช่ท่อที่ cache ไว้
-            // และไม่มีกระจกติดอยู่เลย) เพื่อไม่ schedule งานทุกครั้งที่ redstone ขยับใกล้
-            // sticky piston ธรรมดา (เช่น ประตู/กลไก redstone ทั่วไป)
-            if (registry.get(loc) == null && !hasAdjacentGlass(candidate)) {
-                continue;
+            // ไฟที่มาถึง piston "ผ่านบล็อกทึบ": ปุ่ม/คันโยก/รีพีตเตอร์/dust ที่จ่ายเข้าบล็อกข้าง piston
+            // แล้วบล็อกนั้นจ่ายต่อเข้า piston อีกทอด — event ยิงที่ตัวอุปกรณ์ซึ่งห่าง piston 2 บล็อก
+            // เดิมเราดูแค่ระยะ 1 ท่อจึงไม่ตอบสนองเลยทั้งที่ piston มีไฟจริง (อาการ "กดแล้วไม่เกิดอะไร")
+            // เคสนี้เจอบ่อยเมื่อติด filter เยอะ: หน้าของ piston ถูก item frame จองไว้ จนต้องย้ายปุ่มไปติดบล็อกข้าง ๆ
+            // ดูต่อเฉพาะบล็อกทึบ (นำไฟได้) จึงไม่เพิ่มต้นทุนให้ redstone ทั่วไปที่อยู่กลางอากาศ/บนกระจก
+            if (face != BlockFace.SELF && type.isOccluding()) {
+                for (BlockFace f : NEIGHBOURS) {
+                    if (f == BlockFace.SELF) {
+                        continue;
+                    }
+                    Block candidate = near.getRelative(f);
+                    if (candidate.getType() == Material.STICKY_PISTON) {
+                        consider(candidate);
+                    }
+                }
             }
-            PistonState state = pistons.computeIfAbsent(loc, k -> new PistonState());
-            // redstone หนึ่งครั้งยิง event ออกมาเป็นชุด (dust ทั้งเส้นอัปเดตทีละก้อน, ทั้งขาขึ้นและขาลง)
-            // แต่ทุกก้อนถามคำถามเดียวกันคือ "ตอนงานรัน piston ตัวนี้มีไฟหรือยัง" ซึ่งอ่านสดตอนนั้นอยู่แล้ว
-            // จึง queue ไว้ตัวเดียวพอ — กันคลื่นงานที่เช็คไฟซ้ำ ๆ ทั้งที่ได้คำตอบเดียวกัน
-            if (!state.queued.compareAndSet(false, true)) {
-                continue;
-            }
-            // เช็คกำลังไฟจริงบนเธรดของ region ที่เป็นเจ้าของ (tick ถัดไป, Folia-safe)
-            // จงใจไม่รันทันที: ตอน event นี้ยิง ค่ากำลังไฟของบล็อกยังไม่ถูกเขียนลงโลก
-            try {
-                foliaLib.getScheduler().runAtLocation(loc, t -> checkPiston(loc, state));
-            } catch (RuntimeException | Error e) {
-                state.queued.set(false); // schedule ไม่ติด -> อย่าล็อกไว้จนท่อตายถาวร
-                throw e;
-            }
+        }
+    }
+
+    /** sticky piston ตัวนี้อาจเพิ่งได้/เสียไฟ -> queue งานเช็คไฟ (ถ้ายังไม่ได้ queue ไว้) */
+    private void consider(Block candidate) {
+        Location loc = candidate.getLocation();
+        // ตัวกรองราคาถูก: ข้าม sticky piston ที่ "ไม่มีทางเป็นท่อ" (ไม่ใช่ท่อที่ cache ไว้
+        // และไม่มีกระจกติดอยู่เลย) เพื่อไม่ schedule งานทุกครั้งที่ redstone ขยับใกล้
+        // sticky piston ธรรมดา (เช่น ประตู/กลไก redstone ทั่วไป)
+        if (registry.get(loc) == null && !hasAdjacentGlass(candidate)) {
+            return;
+        }
+        PistonState state = pistons.computeIfAbsent(loc, k -> new PistonState());
+        // redstone หนึ่งครั้งยิง event ออกมาเป็นชุด (dust ทั้งเส้นอัปเดตทีละก้อน, ทั้งขาขึ้นและขาลง)
+        // แต่ทุกก้อนถามคำถามเดียวกันคือ "ตอนงานรัน piston ตัวนี้มีไฟหรือยัง" ซึ่งอ่านสดตอนนั้นอยู่แล้ว
+        // จึง queue ไว้ตัวเดียวพอ — กันคลื่นงานที่เช็คไฟซ้ำ ๆ ทั้งที่ได้คำตอบเดียวกัน
+        if (!state.queued.compareAndSet(false, true)) {
+            return;
+        }
+        // เช็คกำลังไฟจริงบนเธรดของ region ที่เป็นเจ้าของ (tick ถัดไป, Folia-safe)
+        // จงใจไม่รันทันที: ตอน event นี้ยิง ค่ากำลังไฟของบล็อกยังไม่ถูกเขียนลงโลก
+        try {
+            foliaLib.getScheduler().runAtLocation(loc, t -> checkPiston(loc, state));
+        } catch (RuntimeException | Error e) {
+            state.queued.set(false); // schedule ไม่ติด -> อย่าล็อกไว้จนท่อตายถาวร
+            throw e;
         }
     }
 
@@ -150,11 +182,14 @@ public final class RedstoneTriggerListener implements Listener {
         //
         // BFS ถูกจำกัดด้วย max-pipe-length อยู่แล้ว (~64 บล็อก) + มี rate limit ต่อท่อ จึงถูกพอที่จะทำทุก pulse
         // cache ยังมีอยู่เพื่อ: กันการรื้อ reverse index ทุกรอบ (ถ้าโทโพโลยีเท่าเดิม) และให้ PistonGuard ใช้
-        PipeNetwork fresh = discovery.discover(piston);
+        NetworkDiscovery.Result found = discovery.discover(piston);
+        PipeNetwork fresh = found.network();
         if (fresh == null) {
             registry.remove(loc);
+            report(loc, state, found);
             return;
         }
+        state.reported = null; // ท่อกลับมาใช้ได้ -> ถ้าพังอีกให้เตือนใหม่
 
         PipeNetwork cached = registry.get(loc);
         PipeNetwork net;
@@ -166,5 +201,32 @@ public final class RedstoneTriggerListener implements Listener {
             net = fresh;
         }
         transferService.transfer(net);
+    }
+
+    /**
+     * แจ้งแอดมินว่าทำไมท่อที่ "หน้าตาเป็นท่อ" ถึงไม่ทำงาน — ครั้งเดียวต่อปัญหาต่อท่อ
+     * เดิมทุกกรณีเงียบหมด ผู้เล่นเห็นแค่ว่ากดแล้วไม่เกิดอะไร โดยไม่มีเบาะแสให้ไล่เลย
+     */
+    private void report(Location loc, PistonState state, NetworkDiscovery.Result found) {
+        NetworkDiscovery.Problem problem = found.problem();
+        if (problem == NetworkDiscovery.Problem.NONE) {
+            state.reported = null;
+            return;
+        }
+        if (problem == state.reported) {
+            return;
+        }
+        state.reported = problem;
+        String where = (loc.getWorld() == null ? "?" : loc.getWorld().getName())
+                + " " + loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ();
+        String key = switch (problem) {
+            case TOO_LONG -> "discovery.too-long";
+            case TOO_LARGE -> "discovery.too-large";
+            case MIXED_COLOURS -> "discovery.mixed-colours";
+            default -> null;
+        };
+        if (key != null) {
+            log.warning(lang.msg(key, "loc", where, "value", found.detail()));
+        }
     }
 }
