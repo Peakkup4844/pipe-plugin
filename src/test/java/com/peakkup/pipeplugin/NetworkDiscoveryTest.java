@@ -6,6 +6,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Directional;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 
@@ -138,6 +139,34 @@ class NetworkDiscoveryTest {
         l.set(0, 0, -1, Material.CHEST);
         l.piston(0, 0, 0, Material.STICKY_PISTON, BlockFace.NORTH);
         return l;
+    }
+
+    @Test
+    void sourceIsEmptyFollowsTheSourceInventory() {
+        Layout l = withInput();
+        ContainerAccess containers = mock(ContainerAccess.class);
+        Inventory inv = mock(Inventory.class);
+        when(containers.inventoryOf(l.w.block(0, 0, -1))).thenReturn(inv);
+        NetworkDiscovery d = new NetworkDiscovery(mock(PipeConfig.class), containers);
+
+        when(inv.isEmpty()).thenReturn(true);
+        assertTrue(d.sourceIsEmpty(l.w.block(0, 0, 0)));
+        when(inv.isEmpty()).thenReturn(false);
+        assertFalse(d.sourceIsEmpty(l.w.block(0, 0, 0)));
+    }
+
+    @Test
+    void sourceIsEmptyAnswersFalseWhenUnsure() {
+        // กล่องที่ท่อห้ามแตะ (inventoryOf = null) หรืออ่านแล้วพัง -> ห้ามตัดรอบทิ้ง ให้ discover ตัดสินเอง
+        Layout l = withInput();
+        ContainerAccess containers = mock(ContainerAccess.class);
+        NetworkDiscovery d = new NetworkDiscovery(mock(PipeConfig.class), containers);
+        assertFalse(d.sourceIsEmpty(l.w.block(0, 0, 0)));
+
+        Inventory broken = mock(Inventory.class);
+        when(broken.isEmpty()).thenThrow(new IllegalStateException("plugin inventory"));
+        when(containers.inventoryOf(l.w.block(0, 0, -1))).thenReturn(broken);
+        assertFalse(d.sourceIsEmpty(l.w.block(0, 0, 0)));
     }
 
     @Test

@@ -9,6 +9,11 @@ import java.util.List;
  * ลำดับทิศสำหรับการเดินท่อ: เมื่อกำลังมุ่งหน้าทิศ heading
  * ลำดับความสำคัญคือ หน้า -> ซ้าย -> ขวา -> บน -> ล่าง (ไม่ย้อนกลับหลัง)
  * ใช้กำหนดว่าที่ทางแยกให้เลือกซ้ายก่อนขวา
+ *
+ * <p>มีสองรูปแบบที่ให้ผลเดียวกันเสมอ: เมธอด public คืน {@code List<BlockFace>} ใหม่ทุกครั้ง (ไว้อ่าน/เทสต์)
+ * กับตาราง index ที่คำนวณครั้งเดียวตอนโหลดคลาส ({@link #FACES}, {@link #orderedIndex}) ซึ่ง
+ * {@link PipeRouter} ใช้ทุกก้อนกระจกทุกชนิดไอเทม (เดิมสร้าง list ใหม่ทุกก้อน = ขยะต่อก้อนต่อชนิด)
+ * ตารางถูก "ถอด" มาจากเมธอด public เองตอนโหลดคลาส สองแบบจึงเพี้ยนจากกันไม่ได้
  */
 public final class Directions {
 
@@ -16,7 +21,54 @@ public final class Directions {
             BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST
     };
 
+    /** ทิศหลัก 6 ทิศ เรียงตามเลข index ที่ route graph ใช้แทน BlockFace (ห้ามแก้ค่าในอาร์เรย์) */
+    static final BlockFace[] FACES = {
+            BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH,
+            BlockFace.WEST, BlockFace.UP, BlockFace.DOWN
+    };
+
+    /** OPPOSITE[f] = index ของทิศตรงข้ามกับ f (ห้ามแก้ค่าในอาร์เรย์) */
+    static final int[] OPPOSITE = new int[FACES.length];
+    private static final int[][] ORDERED_INDEX = new int[FACES.length][];
+    private static final int[][] ORDERED_WITH_BACK_INDEX = new int[FACES.length][];
+
+    static {
+        for (int f = 0; f < FACES.length; f++) {
+            OPPOSITE[f] = index(FACES[f].getOppositeFace());
+            ORDERED_INDEX[f] = indices(ordered(FACES[f]));
+            ORDERED_WITH_BACK_INDEX[f] = indices(orderedWithBack(FACES[f]));
+        }
+    }
+
     private Directions() {
+    }
+
+    /** index ของทิศหลักใน {@link #FACES} หรือ -1 ถ้าไม่ใช่ 6 ทิศหลัก (เช่น NORTH_EAST / SELF) */
+    static int index(BlockFace face) {
+        for (int f = 0; f < FACES.length; f++) {
+            if (FACES[f] == face) {
+                return f;
+            }
+        }
+        return -1;
+    }
+
+    private static int[] indices(List<BlockFace> faces) {
+        int[] out = new int[faces.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = index(faces.get(i));
+        }
+        return out;
+    }
+
+    /** {@link #ordered} ในรูป index — อาร์เรย์ใช้ร่วมกันทั้งโปรแกรม ห้ามแก้ค่า */
+    static int[] orderedIndex(int heading) {
+        return ORDERED_INDEX[heading];
+    }
+
+    /** {@link #orderedWithBack} ในรูป index — อาร์เรย์ใช้ร่วมกันทั้งโปรแกรม ห้ามแก้ค่า */
+    static int[] orderedWithBackIndex(int heading) {
+        return ORDERED_WITH_BACK_INDEX[heading];
     }
 
     /** ทิศถัดไปเรียงตามลำดับความสำคัญ (ไม่รวมทิศย้อนกลับ) */

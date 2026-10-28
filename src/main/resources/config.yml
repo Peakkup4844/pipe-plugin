@@ -72,6 +72,8 @@ filter-match: SIMILAR
 
 # Which storage blocks are allowed as source/destination:
 #   all  = every Container (chest, barrel, shulker, hopper, dropper, dispenser, ...)
+#          Furnaces, brewing stands and crafters are filled and emptied the way a hopper would
+#          (by the side the output piston touches) -- see README.
 #   else = only the materials you name. Write them on one line:
 #
 #            allowed-containers: CHEST, TRAPPED_CHEST, BARREL

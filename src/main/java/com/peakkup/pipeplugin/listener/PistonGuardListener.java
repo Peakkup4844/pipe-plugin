@@ -1,5 +1,6 @@
 package com.peakkup.pipeplugin.listener;
 
+import com.peakkup.pipeplugin.ContainerAccess;
 import com.peakkup.pipeplugin.NetworkDiscovery;
 import com.peakkup.pipeplugin.NetworkRegistry;
 import org.bukkit.Material;
@@ -77,6 +78,7 @@ public final class PistonGuardListener implements Listener {
      * <p>ลำดับการตรวจสำคัญ: เช็คกระจก (อ่านแค่ Material) <b>ก่อน</b> {@code getState()} เสมอ
      * เพราะเมธอดนี้ถูกเรียกกับ piston <b>ทุกตัวในเซิร์ฟ</b>ที่ขยับ ส่วน {@code getState()} ของกล่อง
      * ต้องถ่ายสำเนา tile entity ทั้งก้อน — ฟาร์ม piston ปกติจึงไม่ต้องจ่ายค่านั้นเลย
+     * (และเมื่อจำเป็นต้องอ่านจริง ใช้ {@link ContainerAccess#stateOf} ซึ่งบน Paper/Folia ไม่ถ่ายสำเนาเลย)
      */
     private boolean isPipePiston(Block block) {
         Material type = block.getType();
@@ -97,7 +99,7 @@ public final class PistonGuardListener implements Listener {
         if (facing == null) {
             return false;
         }
-        BlockState front = block.getRelative(facing).getState();
+        BlockState front = ContainerAccess.stateOf(block.getRelative(facing));
         return front instanceof Container;
     }
 }

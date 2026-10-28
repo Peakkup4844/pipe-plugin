@@ -116,6 +116,25 @@ class RedstoneTriggerListenerTest {
     }
 
     @Test
+    void emptySourceSkipsDiscoveryAndTransfer() {
+        // ท่อต่อ clock ไว้แต่กล่องต้นทางว่าง: ไม่ต้องค้นท่อ/สแกน frame/สั่งย้ายของเลย
+        Block piston = pipeInput();
+        set(0, 1, 0, Material.STONE_BUTTON);
+        bake();
+        when(piston.isBlockIndirectlyPowered()).thenReturn(true);
+        when(discovery.sourceIsEmpty(piston)).thenReturn(true);
+
+        listener().onRedstone(new BlockRedstoneEvent(w.block(0, 1, 0), 0, 15));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Consumer<WrappedTask>> task = ArgumentCaptor.forClass(Consumer.class);
+        verify(scheduler).runAtLocation(eq(w.loc(0, 0, 0)), task.capture());
+        task.getValue().accept(mock(WrappedTask.class));
+        verify(discovery, never()).discover(any());
+        verify(transfer, never()).transfer(any());
+    }
+
+    @Test
     void powerDoesNotPassThroughGlassOrAir() {
         // กระจก/อากาศไม่นำไฟใน vanilla -> ไม่ต้อง (และไม่ควร) ไปเช็ค piston ที่อยู่ถัดไป
         pipeInput();

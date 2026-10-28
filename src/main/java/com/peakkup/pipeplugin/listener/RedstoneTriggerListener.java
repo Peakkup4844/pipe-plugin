@@ -172,6 +172,12 @@ public final class RedstoneTriggerListener implements Listener {
             state.fired = true;
         }
 
+        // กล่องต้นทางว่าง = รอบนี้ไม่มีอะไรให้ย้ายแน่ ๆ -> ไม่ต้องค้นท่อ/สแกน item frame ให้เปลือง
+        // (ท่อที่ต่อ clock ไว้แล้วกล่องว่างยิงมาแบบนี้ทุก pulse) ไม่แตะ cache และไม่เตือน — ไว้ตัดสินตอนมีของ
+        if (discovery.sourceIsEmpty(piston)) {
+            return;
+        }
+
         // ขอบขาขึ้น -> ค้นท่อ "ใหม่ทุกรอบ" แล้วย้ายของ 1 รอบ
         //
         // จงใจไม่เชื่อ cache ในการตัดสินโทโพโลยี เพราะการเปลี่ยนบล็อกหลายแบบไม่ยิง event ให้ invalidate

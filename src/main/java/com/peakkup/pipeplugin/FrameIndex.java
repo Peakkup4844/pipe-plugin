@@ -39,8 +39,39 @@ public final class FrameIndex {
     /** block location -> ไอเทมของ frame ทุกอันที่แปะ (gate) บล็อกนั้น */
     private final Map<Location, List<ItemStack>> gatesByBlock;
 
+    /**
+     * gate ที่ resolve ตามเลข index ของ route graph แล้ว (ดู {@link #gatesFor}) — FrameIndex ถูกสร้างใหม่
+     * ทุก pulse ต่อท่อ แต่ใน pulse เดียว extract route หลายชนิดไอเทมด้วย index ตัวเดียวกัน จึงแคชไว้ที่นี่
+     * (แคชได้เพราะ gatesByBlock ไม่เปลี่ยนหลังสร้าง: buildAsync สแกนครบทุก chunk ก่อนค่อย new FrameIndex)
+     */
+    private volatile Gates resolved;
+
     private FrameIndex(Map<Location, List<ItemStack>> gatesByBlock) {
         this.gatesByBlock = gatesByBlock;
+    }
+
+    /**
+     * gate ของทุกบล็อกในท่อ เรียงตามเลข index ของ {@link PipeNetwork.RouteGraph} — null = บล็อกนั้นไม่มี gate
+     * (อาร์เรย์ทั้งก้อนเป็น null ได้ถ้าไม่มีบล็อกประเภทนั้นสักก้อนที่มี gate) ใช้กับ {@link #passesGate}
+     *
+     * <p>immutable หลังสร้าง (benign race แบบเดียวกับแคชใน PipeNetwork)
+     */
+    static final class Gates {
+        final PipeNetwork.RouteGraph graph;
+        /** gate บน input piston */
+        final ItemStack[] input;
+        /** gate บนกระจก ตามเลขกระจก */
+        final ItemStack[][] glass;
+        /** gate บน output piston ตามเลข output ({@code RouteGraph.outId}) */
+        final ItemStack[][] outputs;
+
+        private Gates(PipeNetwork.RouteGraph graph, ItemStack[] input,
+                      ItemStack[][] glass, ItemStack[][] outputs) {
+            this.graph = graph;
+            this.input = input;
+            this.glass = glass;
+            this.outputs = outputs;
+        }
     }
 
     /** ดัชนีว่าง (ไม่มี frame เลย -> passes() คืน true เสมอ) — ใช้เมื่อไม่ต้องการ gate / ในเทสต์ */
@@ -131,6 +162,71 @@ public final class FrameIndex {
             return true;
         }
         for (ItemStack filter : gates) {
+            if (mode.matches(filter, item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * gate ของท่อนี้เรียงตามเลข index ของ graph — resolve ครั้งแรกที่ถูกขอแล้วแคชไว้กับ FrameIndex ตัวนี้
+     *
+     * <p>ค้น map ด้วย Location ครั้งเดียวต่อบล็อกต่อ pulse (ไม่ใช่ทุกก้อนทุกชนิดไอเทมแบบเดิม) และไม่ค้นเลย
+     * ถ้าไม่มี frame สักอัน key ที่ใช้คือ Location ที่ graph เก็บไว้ ซึ่ง equals กับ
+     * {@code block.getLocation()} ที่ {@link #passes(Block, ItemStack, MatchMode)} ใช้ ผลจึงตรงกันเป๊ะ
+     */
+    Gates gatesFor(PipeNetwork.RouteGraph graph) {
+        Gates cached = resolved;
+        if (cached == null || cached.graph != graph) {
+            cached = resolve(graph);
+            resolved = cached;
+        }
+        return cached;
+    }
+
+    private Gates resolve(PipeNetwork.RouteGraph graph) {
+        if (gatesByBlock.isEmpty()) {
+            return new Gates(graph, null, null, null);
+        }
+        ItemStack[][] glass = null;
+        for (int g = 0; g < graph.glass.length; g++) {
+            ItemStack[] gate = gateAt(graph.glass[g]);
+            if (gate != null) {
+                if (glass == null) {
+                    glass = new ItemStack[graph.glass.length][];
+                }
+                glass[g] = gate;
+            }
+        }
+        ItemStack[][] outputs = null;
+        for (int id = 0; id < graph.outPiston.length; id++) {
+            ItemStack[] gate = gateAt(graph.outPiston[id]);
+            if (gate != null) {
+                if (outputs == null) {
+                    outputs = new ItemStack[graph.outPiston.length][];
+                }
+                outputs[id] = gate;
+            }
+        }
+        return new Gates(graph, gateAt(graph.inputBlock), glass, outputs);
+    }
+
+    /** frame บนบล็อกนี้ในรูปอาร์เรย์ หรือ null ถ้าไม่มี (ไม่มี frame กับ list ว่าง = ผ่านเสมอ เหมือน passes) */
+    private ItemStack[] gateAt(Location block) {
+        List<ItemStack> gates = gatesByBlock.get(block);
+        if (gates == null || gates.isEmpty()) {
+            return null;
+        }
+        return gates.toArray(new ItemStack[0]);
+    }
+
+    /** ไอเทมผ่าน gate ที่ resolve แล้วไหม — กติกาเดียวกับ {@link #passes(Block, ItemStack, MatchMode)} */
+    static boolean passesGate(ItemStack[] gate, ItemStack item, MatchMode mode) {
+        if (gate == null) {
+            return true;
+        }
+        for (ItemStack filter : gate) {
             if (mode.matches(filter, item)) {
                 return true;
             }

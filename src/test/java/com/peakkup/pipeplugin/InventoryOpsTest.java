@@ -7,10 +7,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
@@ -415,5 +417,110 @@ class InventoryOpsTest {
 
         assertEquals(32, taken.total());
         assertEquals(taken.total(), before - after);
+    }
+
+    // --- ดูด/คืน/เติมเฉพาะบางช่อง (เตา / แท่นปรุงยา / crafter — ดู SlotRules) ---
+
+    @Test
+    void removeUpToFromGivenSlotsTakesOnlyFromThoseSlots() {
+        // เตา: เหล็กที่บังเอิญอยู่ช่องวัตถุดิบ (0) ห้ามถูกดูด แม้จะเป็นชนิดเดียวกับผลลัพธ์ในช่อง 2
+        ItemStack[] slots = {new ItemStack(Material.IRON_INGOT, 3), null, new ItemStack(Material.IRON_INGOT, 7)};
+        Inventory inv = fakeInventory(slots);
+
+        InventoryOps.Taken taken = InventoryOps.removeUpTo(
+                inv, new ItemStack(Material.IRON_INGOT, 1), 32, new int[]{2, 1});
+
+        assertEquals(7, taken.total());
+        assertEquals(1, taken.slots().size());
+        assertEquals(2, taken.slots().get(0)[0]);
+        assertEquals(3, slots[0].getAmount(), "ช่องวัตถุดิบต้องไม่ถูกแตะ");
+        assertNull(slots[2]);
+    }
+
+    @Test
+    void removeUpToFollowsTheGivenOrderAndIgnoresSlotsOutsideTheInventory() {
+        ItemStack[] slots = {new ItemStack(Material.DIAMOND, 10), new ItemStack(Material.DIAMOND, 10)};
+        Inventory inv = fakeInventory(slots);
+
+        InventoryOps.Taken taken = InventoryOps.removeUpTo(
+                inv, new ItemStack(Material.DIAMOND, 1), 12, new int[]{7, 1, 0});
+
+        assertEquals(12, taken.total());
+        assertEquals(1, taken.slots().get(0)[0], "ช่อง 1 มาก่อนตามลำดับที่ให้");
+        assertEquals(10, taken.slots().get(0)[1]);
+        assertEquals(0, taken.slots().get(1)[0]);
+        assertEquals(2, taken.slots().get(1)[1]);
+        assertEquals(8, slots[0].getAmount());
+    }
+
+    @Test
+    void restoreSkipsSlotsTheCallerForbids() {
+        // crafter: ช่องที่ผู้เล่นปิดระหว่างรอบห้ามวางคืน (setItem ของ vanilla จะเปิดช่องนั้นกลับ)
+        ItemStack[] slots = new ItemStack[9];
+        slots[2] = new ItemStack(Material.DIAMOND, 5);
+        slots[6] = new ItemStack(Material.DIAMOND, 5);
+        Inventory inv = fakeInventory(slots);
+        ItemStack proto = new ItemStack(Material.DIAMOND, 1);
+        InventoryOps.Taken taken = InventoryOps.removeUpTo(inv, proto, 10);
+        boolean[] skip = new boolean[9];
+        skip[2] = true;
+
+        int left = InventoryOps.restoreToOriginalSlots(inv, proto, 10, taken.slots(), skip);
+
+        assertEquals(5, left, "ช่องที่ห้าม -> เป็นของเหลือให้ผู้เรียกหาที่ลงต่อ");
+        assertNull(slots[2], "ห้ามวางลงช่องที่ถูกปิด");
+        assertEquals(5, slots[6].getAmount());
+    }
+
+    @Test
+    void addToSlotsAppliesAPlanAndNeverOverwritesAnotherItem() {
+        ItemStack[] slots = {new ItemStack(Material.COAL, 10), null, new ItemStack(Material.DIRT, 1)};
+        Inventory inv = fakeInventory(slots);
+
+        int placed = InventoryOps.addToSlots(inv, new ItemStack(Material.COAL, 1), new int[]{5, 3, 4});
+
+        assertEquals(8, placed, "ช่อง 2 มีของอื่น -> ข้าม และไม่นับว่าวางแล้ว");
+        assertEquals(15, slots[0].getAmount());
+        assertEquals(3, slots[1].getAmount());
+        assertEquals(Material.DIRT, slots[2].getType());
+        assertEquals(1, slots[2].getAmount());
+    }
+
+    @Test
+    void roomIsJudgedTheWayAddItemJudgesIt() {
+        ItemStack diamond = new ItemStack(Material.DIAMOND, 1);
+        assertFalse(InventoryOps.hasRoomFor(new ItemStack[]{
+                new ItemStack(Material.DIAMOND, 64), new ItemStack(Material.DIRT, 64)}, diamond), "เต็มทุกช่อง");
+        assertTrue(InventoryOps.hasRoomFor(new ItemStack[]{new ItemStack(Material.DIAMOND, 63)}, diamond),
+                "กองชนิดเดียวกันที่ยังไม่เต็ม");
+        assertTrue(InventoryOps.hasRoomFor(new ItemStack[]{new ItemStack(Material.DIRT, 64), null}, diamond),
+                "มีช่องว่าง");
+        assertFalse(InventoryOps.hasRoomFor(new ItemStack[]{new ItemStack(Material.DIRT, 5)}, diamond),
+                "กองของชนิดอื่นที่ยังไม่เต็มไม่ใช่ที่ว่าง");
+        ItemStack sword = new ItemStack(Material.DIAMOND_SWORD, 1);
+        assertFalse(InventoryOps.hasRoomFor(new ItemStack[]{new ItemStack(Material.DIAMOND_SWORD, 1)}, sword),
+                "ของ stack ไม่ได้ต้องมีช่องว่างเท่านั้น");
+    }
+
+    @Test
+    void slotCapIsTheSmallerOfTheItemAndContainerLimits() {
+        Inventory inv = mock(Inventory.class);
+        when(inv.getMaxStackSize()).thenReturn(64);
+        assertEquals(16, InventoryOps.slotCap(inv, new ItemStack(Material.ENDER_PEARL, 1)));
+        assertEquals(64, InventoryOps.slotCap(inv, new ItemStack(Material.DIAMOND, 1)));
+        when(inv.getMaxStackSize()).thenReturn(8);
+        assertEquals(8, InventoryOps.slotCap(inv, new ItemStack(Material.DIAMOND, 1)));
+        when(inv.getMaxStackSize()).thenReturn(0);
+        assertEquals(64, InventoryOps.slotCap(inv, new ItemStack(Material.DIAMOND, 1)),
+                "กล่องไม่บอกเพดาน -> ใช้ขนาดกองของไอเทม");
+    }
+
+    @Test
+    void stacksOfSplitsByTheItemsOwnStackSize() {
+        ItemStack[] pearls = InventoryOps.stacksOf(new ItemStack(Material.ENDER_PEARL, 1), 40);
+        assertEquals(3, pearls.length);
+        assertEquals(16, pearls[0].getAmount());
+        assertEquals(16, pearls[1].getAmount());
+        assertEquals(8, pearls[2].getAmount());
     }
 }

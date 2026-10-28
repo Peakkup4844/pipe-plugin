@@ -3,6 +3,9 @@ package com.peakkup.pipeplugin;
 import org.bukkit.block.BlockFace;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,5 +83,29 @@ class DirectionsTest {
         List<BlockFace> withBack = Directions.orderedWithBack(BlockFace.UP);
         assertEquals(BlockFace.DOWN, withBack.get(withBack.size() - 1));
         assertEquals(6, withBack.size());
+    }
+
+    @Test
+    void indexTablesGiveTheSameOrderAsTheListMethodsForEveryHeading() {
+        // PipeRouter เดินด้วยตาราง index — ถ้าลำดับเพี้ยนจากเมธอด public กฎ "ซ้ายก่อนขวา" จะเพี้ยนตาม
+        assertEquals(6, new HashSet<>(Arrays.asList(Directions.FACES)).size());
+        for (int f = 0; f < Directions.FACES.length; f++) {
+            BlockFace h = Directions.FACES[f];
+            assertEquals(f, Directions.index(h));
+            assertEquals(h.getOppositeFace(), Directions.FACES[Directions.OPPOSITE[f]]);
+            assertEquals(Directions.ordered(h), faces(Directions.orderedIndex(f)), "ordered(" + h + ")");
+            assertEquals(Directions.orderedWithBack(h), faces(Directions.orderedWithBackIndex(f)),
+                    "orderedWithBack(" + h + ")");
+        }
+        assertEquals(-1, Directions.index(BlockFace.NORTH_EAST));
+        assertEquals(-1, Directions.index(BlockFace.SELF));
+    }
+
+    private static List<BlockFace> faces(int[] indices) {
+        List<BlockFace> out = new ArrayList<>();
+        for (int i : indices) {
+            out.add(Directions.FACES[i]);
+        }
+        return out;
     }
 }

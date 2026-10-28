@@ -6,6 +6,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Directional;
+import org.bukkit.inventory.Inventory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -195,6 +196,28 @@ public final class NetworkDiscovery {
                 outputs,
                 outputsByGlass
         ));
+    }
+
+    /**
+     * true = กล่องที่ sticky piston นี้หันเข้า "ว่างแน่ ๆ" — pulse นี้ไม่มีอะไรให้ย้าย
+     *
+     * <p>ให้ผู้เรียกตัดงานทั้งรอบทิ้งก่อนค้นท่อ: ท่อที่ต่อ clock ไว้แต่กล่องต้นทางว่าง (เจอบ่อย) เดิมยังค้นท่อใหม่
+     * ทั้งเส้น + ไล่ entity ทุกตัวใน chunk หา item frame ทุก pulse ทั้งที่รู้ได้ตั้งแต่ต้นว่าไม่มีของให้ย้าย
+     * ไม่เปลี่ยนผลลัพธ์: ตอน extract ก็อ่าน inventory ตัวเดียวกันนี้ ถ้ามันว่างก็ไม่มีอะไรถูกดูดอยู่ดี
+     *
+     * <p>ไม่แน่ใจเมื่อไหร่ตอบ false (ไม่มีทิศ / กล่องที่ท่อห้ามแตะ / อ่านไม่ได้) ให้ {@link #discover} ตัดสินตามปกติ
+     */
+    public boolean sourceIsEmpty(Block stickyPiston) {
+        BlockFace facing = facingOf(stickyPiston);
+        if (facing == null) {
+            return false;
+        }
+        try {
+            Inventory inv = containers.inventoryOf(stickyPiston.getRelative(facing));
+            return inv != null && inv.isEmpty();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** output ของ piston นี้ (ที่เกาะกระจก glass) หรือ null ถ้าไม่ได้หันเข้ากล่องที่ใช้ได้ */

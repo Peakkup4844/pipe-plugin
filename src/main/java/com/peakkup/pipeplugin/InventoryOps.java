@@ -82,10 +82,25 @@ public final class InventoryOps {
      * คืนจำนวนที่ดูดได้ + ช่องที่ดูดมา
      */
     public static Taken removeUpTo(Inventory inv, ItemStack proto, int max) {
+        return removeUpTo(inv, proto, max, null);
+    }
+
+    /**
+     * เหมือนข้างบน แต่ดูดเฉพาะช่องใน {@code from} ตามลำดับที่ให้มา ({@code null} = ทุกช่องจากช่องแรก)
+     *
+     * <p>ใช้กับกล่องที่ช่องมีหน้าที่ (ดู {@link SlotRules#removableSlots}): เตาต้องเสียของจาก
+     * <b>ช่องผลลัพธ์</b>เท่านั้น — ถ้าไล่ทุกช่อง เหล็กที่บังเอิญอยู่ช่องวัตถุดิบจะถูกดูดออกไปด้วย
+     */
+    public static Taken removeUpTo(Inventory inv, ItemStack proto, int max, int[] from) {
         int removed = 0;
         List<int[]> slots = new ArrayList<>();
         ItemStack[] contents = inv.getContents();
-        for (int i = 0; i < contents.length && removed < max; i++) {
+        int n = from == null ? contents.length : from.length;
+        for (int k = 0; k < n && removed < max; k++) {
+            int i = from == null ? k : from[k];
+            if (i < 0 || i >= contents.length) {
+                continue;
+            }
             ItemStack s = contents[i];
             if (s == null || s.getType() == Material.AIR || s.getAmount() <= 0) {
                 continue;
@@ -115,6 +130,18 @@ public final class InventoryOps {
      */
     public static int restoreToOriginalSlots(Inventory inv, ItemStack proto, int remaining,
                                              List<int[]> slots) {
+        return restoreToOriginalSlots(inv, proto, remaining, slots, null);
+    }
+
+    /**
+     * เหมือนข้างบน แต่ข้ามช่องที่ {@code skip[slot]} เป็น true ({@code null} = ไม่ข้ามช่องไหน)
+     *
+     * <p>มีไว้สำหรับช่องที่ผู้เล่นปิดไว้ของ crafter: ช่องที่เราดูดของออกมาย่อมเปิดอยู่ แต่ถ้ารอบนี้พาดข้าม
+     * region (Folia) ผู้เล่นอาจกดปิดช่องที่เพิ่งว่างไประหว่างรอบ — setItem ของ vanilla จะเปิดช่องนั้นคืน
+     * จึงห้ามวางทับ ปล่อยให้ผู้เรียกหาที่ลงอื่นแทน
+     */
+    public static int restoreToOriginalSlots(Inventory inv, ItemStack proto, int remaining,
+                                             List<int[]> slots, boolean[] skip) {
         if (remaining <= 0 || slots == null || slots.isEmpty()) {
             return remaining;
         }
@@ -128,6 +155,9 @@ public final class InventoryOps {
             int slot = taken[0];
             if (slot < 0 || slot >= size) {
                 continue; // กล่องถูกเปลี่ยนขนาด (เช่น double chest ถูกแยก) -> ข้าม
+            }
+            if (skip != null && slot < skip.length && skip[slot]) {
+                continue;
             }
             ItemStack cur = inv.getItem(slot);
             if (cur == null || cur.getType() == Material.AIR) {
@@ -144,5 +174,77 @@ public final class InventoryOps {
             }
         }
         return remaining;
+    }
+
+    /**
+     * ปลายทางที่ช่องเท่ากันหมด มีที่ให้ proto อย่างน้อย 1 ชิ้นไหม — <b>เกณฑ์เดียวกับ {@code Inventory#addItem}</b>:
+     * มีช่องว่าง หรือมีกองชนิดเดียวกันเป๊ะที่ยังไม่ถึงขนาดกองของมัน
+     * (ส่ง {@code getStorageContents()} มา — ช่องที่ addItem มองเห็น)
+     */
+    public static boolean hasRoomFor(ItemStack[] storage, ItemStack proto) {
+        for (ItemStack s : storage) {
+            if (s == null || s.getType() == Material.AIR || s.getAmount() <= 0) {
+                return true;
+            }
+            if (s.getAmount() < s.getMaxStackSize() && same(proto, s)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** กองละกี่ชิ้นในกล่องนี้: ไม่เกินขนาดกองของไอเทม และไม่เกินเพดานของกล่อง (ถ้ากล่องบอกมา) */
+    public static int slotCap(Inventory inv, ItemStack proto) {
+        int cap = Math.max(1, proto.getMaxStackSize());
+        int containerMax = inv.getMaxStackSize();
+        return containerMax > 0 ? Math.min(cap, containerMax) : cap;
+    }
+
+    /**
+     * เติม proto ลงช่องตามแผน ({@code plan[slot]} = จำนวนที่จะเพิ่ม จาก {@link SlotRules}) ด้วย setItem ทีละช่อง
+     * — คืนจำนวนที่วางลงไปจริง
+     *
+     * <p>อ่านช่องสดอีกครั้งก่อนเขียน: ช่องที่มีของอื่นอยู่ (ไม่ตรงกับตอนวางแผน) ถูกข้าม ไม่เขียนทับ
+     */
+    public static int addToSlots(Inventory inv, ItemStack proto, int[] plan) {
+        int placed = 0;
+        int size = inv.getSize();
+        for (int slot = 0; slot < plan.length && slot < size; slot++) {
+            int add = plan[slot];
+            if (add <= 0) {
+                continue;
+            }
+            ItemStack cur = inv.getItem(slot);
+            ItemStack put;
+            if (cur == null || cur.getType() == Material.AIR || cur.getAmount() <= 0) {
+                put = proto.clone();
+                put.setAmount(add);
+            } else if (same(proto, cur)) {
+                put = cur;
+                put.setAmount(cur.getAmount() + add);
+            } else {
+                continue;
+            }
+            inv.setItem(slot, put);
+            placed += add;
+        }
+        return placed;
+    }
+
+    /**
+     * ของชนิด proto จำนวน amount หั่นเป็นกองละไม่เกิน maxStackSize (ใช้ทั้งตอนยัดปลายทางและตอนคืนต้นทาง)
+     *
+     * <p>ต้องหั่นก่อนส่งให้ addItem: addItem ของ CraftBukkit วางลงช่องว่างโดยเทียบกับเพดานของ inventory (64)
+     * ไม่ใช่ของไอเทม ของ stack 16 (ender pearl, ไข่, ป้าย) ก้อนละ 32 จะกลายเป็นกองเกินขนาดในช่องเดียว
+     * หรือถูกตัดทิ้งเงียบ ๆ บนเวอร์ชันที่บีบขนาดตอน setItem
+     */
+    public static ItemStack[] stacksOf(ItemStack proto, int amount) {
+        int maxStack = Math.max(1, proto.getMaxStackSize());
+        ItemStack[] stacks = new ItemStack[(amount + maxStack - 1) / maxStack];
+        for (int i = 0; i < stacks.length; i++) {
+            stacks[i] = proto.clone();
+            stacks[i].setAmount(Math.min(maxStack, amount - i * maxStack));
+        }
+        return stacks;
     }
 }

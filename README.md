@@ -40,7 +40,7 @@ All three parts must touch with **no gap**. The glass colour defines the network
 
 ### Activating
 
-Send a redstone **pulse** to the sticky piston. **Each pulse = 1 cycle**, which moves **one item type** from the source: up to `items-per-cycle` (default 32) of it, or just 1 for non-stackable items (tools, armour, etc.). The type moved is the first one in the source that has a valid route to an output.
+Send a redstone **pulse** to the sticky piston. **Each pulse = 1 cycle**, which moves **one item type** from the source: up to `items-per-cycle` (default 32) of it, or just 1 for non-stackable items (tools, armour, etc.). The type moved is the first one in the source that can reach an output with room for it, so a full output never holds up the item types behind it.
 
 > The pistons act purely as markers/triggers — they never physically push the chests.
 
@@ -48,7 +48,14 @@ Send a redstone **pulse** to the sticky piston. **Each pulse = 1 cycle**, which 
 
 ## Supported storage
 
-Any container block: chest, trapped chest, double chest, barrel, shulker box, hopper, dropper, dispenser, etc. (anything that is a Bukkit `Container`).
+Any container block: chest, trapped chest, double chest, barrel, shulker box, hopper, dropper, dispenser, furnace, brewing stand, crafter, etc. (anything that is a Bukkit `Container`).
+
+> **Furnaces, smokers, blast furnaces, brewing stands and crafters** are filled and emptied the way a vanilla hopper would, based on which side of the block the output piston touches:
+> - **Furnace / smoker / blast furnace** – an output piston on **top** feeds the input slot (anything); on any **other side, including below**, it feeds the fuel slot, fuel only (or one empty bucket, for drying sponges). Pulling from a furnace takes only the **results** (and buckets from the fuel slot), never the input or the fuel.
+> - **Brewing stand** – from the **top**: ingredients; from **below**: bottles/potions and ingredients; from a **side**: bottles/potions and blaze powder. Each bottle slot takes one item. Pulling takes the potions (and an empty bottle left in the ingredient slot), never the ingredient or the blaze powder.
+> - **Crafter** (1.20.3+) – items are spread across the grid like a hopper does, and **disabled slots are never filled**, so your recipe pattern stays intact. Pulling works on every slot.
+>
+> An item a block can't take through that side is skipped. It stays in the source or goes to another output, so it never jams the pipe.
 
 > **Hoppers:** a hopper moves items on its own every ~8 ticks (vanilla behaviour), independent of redstone pulses. Using one as a source/destination never duplicates items — the pipe conserves everything it touches — but the hopper's own suction/push can make items appear to flow "without a pulse" or loop back into the source. If you want the pipe to be the only mover, exclude `HOPPER` from `allowed-containers`.
 
@@ -188,13 +195,15 @@ Each pulse moves a single item type; that type is routed as follows:
 ## Behaviour & limits
 
 - Source empty → nothing moves. Destination full → only what fits is moved; the rest goes back to the **slots it came from**, so a full destination leaves the source chest looking untouched (items are never lost or shuffled).
+- If every output an item type could use is full, that type is skipped and the **next type in the source moves instead**, so one full chest no longer stops a whole sorter. (On Folia, an output in another region can't be checked from the source side and is tried as before.)
 - After taking items out, the pipe **re-counts the source** and only sends them on if the source really lost exactly that many. The count comes from the plugin that owns the container when it can report one (WildChests storage units), and from the block inventory otherwise. If the numbers do not add up, everything taken is put straight back, the pulse is abandoned, and that container is ignored from then on — so an odd container can cost at most one cycle, once, instead of every pulse. Destinations are checked the same way (they are only blacklisted, never "un-inserted", since taking items back that the container did in fact keep would duplicate them).
 - The pipe layout is re-scanned on **every pulse**, so edits show up immediately — including ones that fire no block event, such as WorldEdit or `/fill`. Add a piston, then its chest, and the next pulse already uses it.
 - Triggering relies on `BlockRedstoneEvent` rising-edge detection at the sticky piston. Standard redstone inputs work either touching the piston (lever, button, repeater, dust) or one solid block away, powering a block next to the piston — handy when item frames already cover the piston's free faces.
 - A sticky piston may touch glass of several colours (pipes built side by side). It feeds the one colour that reaches an output; if more than one does, it refuses and logs a warning.
 - A pipe that looks complete but cannot run (too long, too large, or ambiguous colours) logs one console warning with its location instead of silently doing nothing.
 - A per-pipe rate limit (`min-pulse-interval-ticks`) keeps a fast redstone clock from firing hundreds of cycles a second. A cycle also never overlaps itself — a new pulse is ignored while the previous transfer is still running.
-- A successful move plays a sound + particles at both ends (toggle with `effects`), so a working-but-empty pipe is distinguishable from a broken one.
+- A successful move plays a sound + particles at both ends (toggle with `effects`), so a working-but-empty pipe is distinguishable from a broken one. The source end plays only when something actually reached a destination; a pipe whose outputs are all full stays silent.
+- A pulse whose source is empty does no work at all, and on Paper/Folia containers are read in place instead of copied, so big sorters on fast clocks cost little per pulse.
 - A whole cycle — frame scan, take, insert, return — runs **within a single tick** whenever every container involved belongs to the region the pulse is running on, which is every pipe on Bukkit/Paper and any pipe inside one region on Folia. Nothing outside the pipe can slip into a slot mid-cycle, and a pipe answers a pulse immediately instead of several ticks later.
 - On Folia, a pipe that genuinely crosses region boundaries falls back to scheduling each step on the owning region's thread, and the **item-frame scan runs per region** (one task per chunk it touches), so it still reads filters and moves items correctly.
 

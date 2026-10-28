@@ -3,6 +3,7 @@ package com.peakkup.pipeplugin;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.inventory.ItemFactory;
+import org.bukkit.plugin.PluginManager;
 
 import java.util.Objects;
 import java.util.logging.Logger;
@@ -26,6 +27,8 @@ import static org.mockito.Mockito.mock;
 final class BukkitStub {
 
     private static boolean installed;
+    /** PluginManager จำลองของเซิร์ฟเวอร์นี้ — ให้เทสต์ตรวจได้ว่ายิงอีเวนต์อะไรออกไป (null = มีคนตั้งเซิร์ฟเวอร์อื่นไว้) */
+    private static PluginManager pluginManager;
 
     private BukkitStub() {
     }
@@ -44,9 +47,17 @@ final class BukkitStub {
         lenient().when(factory.equals(any(), any()))
                 .thenAnswer(call -> Objects.equals(call.getArgument(0), call.getArgument(1)));
 
+        pluginManager = mock(PluginManager.class);
+
         Server server = mock(Server.class);
         lenient().when(server.getItemFactory()).thenReturn(factory);
         lenient().when(server.getLogger()).thenReturn(Logger.getLogger("BukkitStub"));
+        lenient().when(server.getPluginManager()).thenReturn(pluginManager);
         Bukkit.setServer(server);
+    }
+
+    static synchronized PluginManager pluginManager() {
+        install();
+        return pluginManager;
     }
 }

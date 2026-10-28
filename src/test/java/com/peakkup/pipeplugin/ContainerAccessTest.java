@@ -4,6 +4,8 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.inventory.InventoryType;
@@ -12,6 +14,10 @@ import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.util.logging.Logger;
 
@@ -19,9 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -315,5 +325,255 @@ class ContainerAccessTest {
         assertEquals(BigInteger.valueOf(7),
                 access.trueCount(new Location(WORLD, 449, 70, -178), chest,
                         new ItemStack(Material.DIAMOND, 1)));
+    }
+
+    // ------------------------------------------------------------------
+    // canHold แบบรู้ด้านที่ท่อเข้า (คัดตั้งแต่ฝั่งต้นทาง — §4.1f)
+    // ------------------------------------------------------------------
+
+    @Test
+    void canHoldWithAFaceAddsTheSlotRulesOnTopOfTheShulkerRule() {
+        assertFalse(ContainerAccess.canHold(Material.SHULKER_BOX, BlockFace.UP, new ItemStack(Material.SHULKER_BOX, 1)));
+        assertTrue(ContainerAccess.canHold(Material.FURNACE, BlockFace.UP, new ItemStack(Material.RAW_IRON, 1)));
+        assertFalse(ContainerAccess.canHold(Material.FURNACE, BlockFace.NORTH, new ItemStack(Material.RAW_IRON, 1)),
+                "เตาที่ท่อเข้าทางข้างรับแต่เชื้อเพลิง");
+        assertTrue(ContainerAccess.canHold(Material.FURNACE, BlockFace.NORTH, new ItemStack(Material.COAL, 1)));
+        assertFalse(ContainerAccess.canHold(Material.BREWING_STAND, BlockFace.UP, new ItemStack(Material.DIRT, 1)));
+        assertTrue(ContainerAccess.canHold(Material.CHEST, BlockFace.DOWN, new ItemStack(Material.DIRT, 1)));
+        // เวอร์ชันไม่รู้ด้าน = "มีด้านไหนรับได้ไหม"
+        assertTrue(ContainerAccess.canHold(Material.FURNACE, new ItemStack(Material.RAW_IRON, 1)));
+        assertFalse(ContainerAccess.canHold(Material.BREWING_STAND, new ItemStack(Material.DIRT, 1)));
+    }
+
+    // ------------------------------------------------------------------
+    // hasRoomFor / insert / layoutOf — กล่องในโลกจำลอง
+    // ------------------------------------------------------------------
+
+    /** กล่องที่ (x,64,0) ในโลกจำลอง: บล็อกชนิด block + inventory แบบ CraftInventory จำลอง */
+    private static Location containerIn(GridWorld g, int x, Material block, InventoryType type, ItemStack... slots) {
+        Inventory inv = TestInventory.of(type, slots);
+        Container state = mock(Container.class);
+        lenient().when(state.getInventory()).thenReturn(inv);
+        Block b = g.block(x, 64, 0);
+        lenient().when(b.getType()).thenReturn(block);
+        lenient().when(b.getState()).thenReturn(state);
+        return g.loc(x, 64, 0);
+    }
+
+    @Test
+    void aFullChestHasNoRoomButAnyGapCounts() {
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+        ItemStack diamond = new ItemStack(Material.DIAMOND, 1);
+
+        Location full = containerIn(g, 0, Material.CHEST, InventoryType.CHEST,
+                TestInventory.fullChestOf(Material.DIAMOND));
+        assertFalse(access.hasRoomFor(full, BlockFace.UP, diamond));
+
+        ItemStack[] partial = TestInventory.fullChestOf(Material.DIAMOND);
+        partial[20] = new ItemStack(Material.DIAMOND, 63);
+        assertTrue(access.hasRoomFor(containerIn(g, 2, Material.CHEST, InventoryType.CHEST, partial),
+                BlockFace.UP, diamond), "กองเพชรที่ยังไม่เต็ม");
+
+        ItemStack[] gap = TestInventory.fullChestOf(Material.DIRT);
+        gap[26] = null;
+        assertTrue(access.hasRoomFor(containerIn(g, 4, Material.CHEST, InventoryType.CHEST, gap),
+                BlockFace.UP, diamond), "ช่องว่างช่องเดียวก็พอ");
+
+        ItemStack[] otherPartial = TestInventory.fullChestOf(Material.DIRT);
+        otherPartial[3] = new ItemStack(Material.DIRT, 10);
+        assertFalse(access.hasRoomFor(containerIn(g, 6, Material.CHEST, InventoryType.CHEST, otherPartial),
+                BlockFace.UP, diamond), "กองดินที่ยังไม่เต็มไม่ใช่ที่สำหรับเพชร");
+    }
+
+    @Test
+    void aStorageUnitAlwaysHasRoomBecauseItsDisplayInventorySaysNothingAboutCapacity() {
+        // storage unit วาดสต๊าคโชว์ค้างไว้ — ถ้าตัดสินจากช่องที่เห็น อาจดูเหมือนเต็มทั้งที่ยังรับได้อีกมาก
+        GridWorld g = new GridWorld();
+        Location unit = containerIn(g, 0, Material.CHEST, InventoryType.CHEST,
+                TestInventory.fullChestOf(Material.DIAMOND));
+        ContainerAccess access = accessWith(new FakeOwner(unit, BigInteger.valueOf(5000)));
+
+        assertTrue(access.hasRoomFor(unit, BlockFace.UP, new ItemStack(Material.DIAMOND, 1)));
+    }
+
+    @Test
+    void anUnusableOrRefusingDestinationHasNoRoom() {
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+
+        Location chest = containerIn(g, 0, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        access.distrust(chest);
+        assertFalse(access.hasRoomFor(chest, BlockFace.UP, new ItemStack(Material.DIAMOND, 1)), "ขึ้นบัญชีดำแล้ว");
+
+        Location shulker = containerIn(g, 2, Material.SHULKER_BOX, InventoryType.SHULKER_BOX, new ItemStack[27]);
+        assertFalse(access.hasRoomFor(shulker, BlockFace.UP, new ItemStack(Material.SHULKER_BOX, 1)),
+                "shulker ซ้อน shulker");
+        assertTrue(access.hasRoomFor(shulker, BlockFace.UP, new ItemStack(Material.DIRT, 1)));
+
+        Block stone = g.block(4, 64, 0);
+        when(stone.getType()).thenReturn(Material.STONE);
+        when(stone.getState()).thenReturn(mock(BlockState.class));
+        assertFalse(access.hasRoomFor(g.loc(4, 64, 0), BlockFace.UP, new ItemStack(Material.DIRT, 1)), "ไม่ใช่กล่อง");
+    }
+
+    @Test
+    void aDestinationThatCannotBeReadIsAssumedToHaveRoom() {
+        // ไม่รู้ = ทำแบบเดิม (เฟส insert ยังรับมือได้) — ห้ามเดาว่าเต็มแล้วข้ามชนิดนี้ไปเฉย ๆ
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+        Location chest = containerIn(g, 0, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        Inventory inv = access.inventoryAt(chest);
+        when(inv.getStorageContents()).thenThrow(new IllegalStateException("chunk unloaded"));
+
+        assertTrue(access.hasRoomFor(chest, BlockFace.UP, new ItemStack(Material.DIRT, 1)));
+    }
+
+    @Test
+    void aFurnaceIsJudgedByItsSlotRulesNotByItsEmptySlots() {
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+        Location furnace = containerIn(g, 0, Material.FURNACE, InventoryType.FURNACE,
+                new ItemStack(Material.RAW_IRON, 64), null, null);
+
+        assertFalse(access.hasRoomFor(furnace, BlockFace.UP, new ItemStack(Material.RAW_IRON, 1)),
+                "ช่องวัตถุดิบเต็ม — อีกสองช่องที่ว่างไม่ใช่ที่สำหรับแร่");
+        assertTrue(access.hasRoomFor(furnace, BlockFace.NORTH, new ItemStack(Material.COAL, 1)), "ช่องเชื้อเพลิงยังว่าง");
+        assertFalse(access.hasRoomFor(furnace, BlockFace.NORTH, new ItemStack(Material.RAW_IRON, 1)));
+    }
+
+    @Test
+    void insertIntoAFurnacePutsItemsOnlyWhereAHopperWould() {
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+        Location furnace = containerIn(g, 0, Material.FURNACE, InventoryType.FURNACE,
+                new ItemStack(Material.RAW_IRON, 60), null, null);
+        Inventory inv = access.inventoryAt(furnace);
+
+        int left = access.insert(furnace, inv, BlockFace.UP, new ItemStack(Material.RAW_IRON, 1), 10);
+
+        assertEquals(6, left, "เข้าได้แค่ 4 ที่เหลือต้องกลับไปให้ผู้เรียก");
+        assertEquals(64, inv.getItem(0).getAmount());
+        assertNull(inv.getItem(1), "ห้ามล้นลงช่องเชื้อเพลิง");
+        assertNull(inv.getItem(2), "ห้ามล้นลงช่องผลลัพธ์");
+        verify(inv, never()).addItem(any(ItemStack[].class));
+    }
+
+    @Test
+    void insertIntoAnOrdinaryChestStillUsesAddItem() {
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+        Location chest = containerIn(g, 0, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        Inventory inv = access.inventoryAt(chest);
+
+        assertEquals(0, access.insert(chest, inv, BlockFace.UP, new ItemStack(Material.ENDER_PEARL, 1), 40));
+
+        verify(inv).addItem(any(ItemStack[].class));
+        assertEquals(16, inv.getItem(0).getAmount(), "ยังหั่นกองตามขนาดกองของไอเทมเหมือนเดิม");
+        assertEquals(40, TestInventory.count(inv, Material.ENDER_PEARL));
+    }
+
+    @Test
+    void layoutComesFromTheInventoryTypeThenFromTheBlock() {
+        GridWorld g = new GridWorld();
+        ContainerAccess access = accessAllowingEverything();
+        Location furnace = containerIn(g, 0, Material.SMOKER, InventoryType.SMOKER, new ItemStack[3]);
+        Location chest = containerIn(g, 2, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        // inventory บอกชนิดไม่ได้ แต่บล็อกเป็นแท่นปรุงยา -> ใช้ชนิดบล็อก (เผื่อเซิร์ฟที่ map type ไม่ครบ)
+        Location odd = containerIn(g, 4, Material.BREWING_STAND, InventoryType.CHEST, new ItemStack[5]);
+
+        assertEquals(SlotRules.Kind.FURNACE, access.layoutOf(furnace, access.inventoryAt(furnace)).kind());
+        assertEquals(SlotRules.Kind.GENERIC, access.layoutOf(chest, access.inventoryAt(chest)).kind());
+        assertEquals(SlotRules.Kind.BREWING, access.layoutOf(odd, access.inventoryAt(odd)).kind());
+    }
+
+    // ------------------------------------------------------------------
+    // crafter: อ่านช่องที่ผู้เล่นปิดไว้ (reflection — API 1.20.1 ไม่มี org.bukkit.block.Crafter)
+    // ------------------------------------------------------------------
+
+    /** หน้าตาเดียวกับ {@code org.bukkit.block.Crafter#isSlotDisabled} */
+    public interface FakeCrafter {
+        boolean isSlotDisabled(int slot);
+    }
+
+    @Test
+    void crafterDisabledSlotsAreReadThroughTheGivenMethod() throws Exception {
+        Method method = FakeCrafter.class.getMethod("isSlotDisabled", int.class);
+        FakeCrafter state = slot -> slot == 1 || slot == 7;
+
+        boolean[] disabled = ContainerAccess.disabledSlots(state, FakeCrafter.class, method);
+
+        assertNotNull(disabled);
+        assertEquals(9, disabled.length);
+        assertTrue(disabled[1]);
+        assertTrue(disabled[7]);
+        assertFalse(disabled[0]);
+        assertFalse(disabled[8]);
+    }
+
+    @Test
+    void aCrafterStateThatCannotBeReadGivesNoAnswerInsteadOfAGuess() throws Exception {
+        // null = "รับอะไรไม่ได้เลย" — ถ้าเดาว่าเปิดทุกช่องแล้วยัดของลงช่องที่ปิด vanilla จะเปิดช่องนั้นคืน
+        Method method = FakeCrafter.class.getMethod("isSlotDisabled", int.class);
+        assertNull(ContainerAccess.disabledSlots(mock(BlockState.class), FakeCrafter.class, method),
+                "state ไม่ใช่ crafter");
+        assertNull(ContainerAccess.disabledSlots(null, FakeCrafter.class, method));
+        assertNull(ContainerAccess.disabledSlots((FakeCrafter) slot -> {
+            throw new IllegalStateException("boom");
+        }, FakeCrafter.class, method), "อ่านแล้วพัง");
+
+        // เซิร์ฟเวอร์ที่ไม่มี crafter API (และ classpath ของเทสต์ = 1.20.1)
+        Block block = mock(Block.class);
+        when(block.getState()).thenReturn(mock(BlockState.class));
+        assertNull(ContainerAccess.crafterDisabledSlots(block));
+        assertNull(ContainerAccess.crafterDisabledSlots(null));
+    }
+
+    // ------------------------------------------------------------------
+    // stateOf: getState(false) ของ Paper เมื่อมี ไม่งั้น getState() เดิม
+    // ------------------------------------------------------------------
+
+    /** Block ที่มี getState(boolean) แบบ Paper/Folia — API 1.20.1 ของเทสต์ไม่มีเมธอดนี้ */
+    public interface PaperLikeBlock extends Block {
+        BlockState getState(boolean useSnapshot);
+    }
+
+    private static MethodHandle paperGetState() throws Exception {
+        return MethodHandles.lookup()
+                .findVirtual(PaperLikeBlock.class, "getState", MethodType.methodType(BlockState.class, boolean.class))
+                .asType(MethodType.methodType(BlockState.class, Block.class, boolean.class));
+    }
+
+    @Test
+    void stateOfFallsBackToGetStateWhenTheServerHasNoSnapshotFreeOverload() {
+        Block block = mock(Block.class);
+        BlockState snapshot = mock(BlockState.class);
+        when(block.getState()).thenReturn(snapshot);
+
+        assertSame(snapshot, ContainerAccess.stateOf(block), "Spigot / เทสต์: ไม่มี getState(boolean) -> ทางเดิม");
+    }
+
+    @Test
+    void stateOfAsksForALiveStateWhenTheServerCan() throws Exception {
+        PaperLikeBlock block = mock(PaperLikeBlock.class);
+        BlockState live = mock(BlockState.class);
+        when(block.getState(false)).thenReturn(live);
+
+        assertSame(live, ContainerAccess.stateOf(block, paperGetState()));
+        verify(block, never()).getState(); // ไม่ก๊อป tile entity เลย
+    }
+
+    @Test
+    void stateOfFallsBackWhenTheFastPathFails() throws Exception {
+        BlockState snapshot = mock(BlockState.class);
+
+        Block plain = mock(Block.class); // ไม่ใช่ PaperLikeBlock -> handle เรียกไม่ได้
+        when(plain.getState()).thenReturn(snapshot);
+        assertSame(snapshot, ContainerAccess.stateOf(plain, paperGetState()));
+
+        PaperLikeBlock broken = mock(PaperLikeBlock.class);
+        when(broken.getState(false)).thenThrow(new IllegalStateException("boom"));
+        when(broken.getState()).thenReturn(snapshot);
+        assertSame(snapshot, ContainerAccess.stateOf(broken, paperGetState()));
     }
 }

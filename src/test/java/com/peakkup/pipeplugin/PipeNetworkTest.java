@@ -2,6 +2,8 @@ package com.peakkup.pipeplugin;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.BlockFace;
+import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -11,8 +13,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * เทสต์การเทียบโทโพโลยี + การรับช่วงล็อก ซึ่งเป็นฐานของการ "ค้นท่อใหม่ทุก pulse"
@@ -137,5 +142,28 @@ class PipeNetworkTest {
         assertTrue(n.tryAcquire());
         n.release();
         assertTrue(n.tryAcquire());
+    }
+
+    /** route graph คำนวณจากโทโพโลยีล้วน ๆ -> สร้างครั้งเดียวแล้วใช้ตัวเดิมทุก pulse ตราบที่ object นี้ยังถูกใช้ */
+    @Test
+    void routeGraphIsBuiltOnceAndReused() {
+        PipeNetwork n = standard();
+        assertSame(n.routeGraph(), n.routeGraph());
+    }
+
+    /**
+     * ทิศของ input piston อ่านจาก "ต้นทาง − input" (discover ตั้ง source = piston.getRelative(facing))
+     * ไม่ได้อ่าน block data สด — ต้นทางที่ไม่ได้อยู่ติดกันแบบ 6 ทิศ = หาทิศไม่ได้ = route ว่าง
+     */
+    @Test
+    void inputFacingComesFromTheSourcePosition() {
+        assertEquals(BlockFace.NORTH, Directions.FACES[standard().routeGraph().inputFacing]); // source (0,0,-1)
+
+        Set<Location> glass = new HashSet<>(List.of(loc(0, 0, 1), loc(0, 0, 2)));
+        List<PipeOutput> outs = List.of(new PipeOutput(loc(0, 0, 2), loc(0, 0, 3), loc(0, 0, 4), Material.CHEST));
+        PipeNetwork detached = net(Material.GLASS, loc(5, 5, 5), glass, outs);
+        assertEquals(-1, detached.routeGraph().inputFacing);
+        assertTrue(new PipeRouter(MatchMode.TYPE)
+                .route(detached, mock(ItemStack.class), FrameIndex.empty()).isEmpty());
     }
 }

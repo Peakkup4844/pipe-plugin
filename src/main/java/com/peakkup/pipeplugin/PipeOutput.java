@@ -2,6 +2,7 @@ package com.peakkup.pipeplugin;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.BlockFace;
 
 import java.util.Objects;
 
@@ -42,6 +43,33 @@ public final class PipeOutput {
 
     public Material destMaterial() {
         return destMaterial;
+    }
+
+    /**
+     * ด้านของกล่องปลายทางที่ output piston ประกบอยู่ = ด้านที่ของ "เข้า" กล่อง (ตรงข้ามกับทิศที่ piston หัน)
+     * เช่น piston อยู่บนเตาหันลง → {@link BlockFace#UP} = ใส่จากด้านบน (ช่องวัตถุดิบ) แบบ hopper ที่วางบนเตา
+     *
+     * <p>คำนวณจากพิกัดสองจุดที่มีอยู่แล้ว ไม่เก็บเป็น field — คอนสตรักเตอร์และ equals/hashCode จึงเหมือนเดิม
+     *
+     * @return {@code null} ถ้า piston กับกล่องไม่ได้ติดกัน (ไม่เกิดกับ output ที่ค้นท่อเจอจริง)
+     */
+    public BlockFace entryFace() {
+        if (piston == null || destContainer == null) {
+            return null;
+        }
+        int dx = piston.getBlockX() - destContainer.getBlockX();
+        int dy = piston.getBlockY() - destContainer.getBlockY();
+        int dz = piston.getBlockZ() - destContainer.getBlockZ();
+        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) != 1) {
+            return null; // ไม่ได้ประกบกันด้านใดด้านหนึ่งพอดี (ทแยง/ห่าง/ตำแหน่งเดียวกัน)
+        }
+        if (dy != 0) {
+            return dy > 0 ? BlockFace.UP : BlockFace.DOWN;
+        }
+        if (dx != 0) {
+            return dx > 0 ? BlockFace.EAST : BlockFace.WEST;
+        }
+        return dz > 0 ? BlockFace.SOUTH : BlockFace.NORTH;
     }
 
     @Override

@@ -12,7 +12,9 @@ import org.bukkit.inventory.ItemStack;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -21,11 +23,13 @@ import java.util.logging.Logger;
 
 /**
  * ย้ายของต่อ 1 pulse:
- *   1) extract (region ต้นทาง): เลือก "ชนิดเดียว" ต่อรอบ (ชนิดแรกตามลำดับช่องที่ route ไปถึง output ได้)
+ *   1) extract (region ต้นทาง): เลือก "ชนิดเดียว" ต่อรอบ (ชนิดแรกตามลำดับช่องที่มี output รับได้จริงตอนนี้)
  *      ดูดสูงสุด items-per-cycle ชิ้น; ของที่ stack ไม่ได้ (maxStackSize<=1) ดูดได้แค่ 1 ชิ้น/รอบ
  *   2) distribute: route ชนิดนั้นด้วย {@link PipeRouter} แล้วเติม output ตามลำดับ (priority fill)
  *      การใส่ของแต่ละ output ทำบน region ของ output นั้น (Folia-safe) ต่อกันด้วย CompletableFuture
  *   3) return (region ต้นทาง): ของที่เหลือ (ทุก output เต็ม) คืนต้นทาง ถ้าต้นทางเต็มอีกก็ drop กันของหาย
+ *
+ * <p>เตา / แท่นปรุงยา / crafter ใส่และดูดเฉพาะช่องที่ hopper ใน vanilla ใช้ได้ ({@link SlotRules})
  */
 public final class ItemTransferService {
 
@@ -49,16 +53,18 @@ public final class ItemTransferService {
     /** งานย้ายของหนึ่งชนิดต่อหนึ่งรอบ */
     private static final class TypeJob {
         final ItemStack proto;          // ตัวแทนของชนิดนี้ (amount = 1)
-        final List<Location> dests;     // ปลายทางเรียงตามลำดับความสำคัญ
+        final List<PipeOutput> outputs; // ปลายทางเรียงตามลำดับความสำคัญ (ตัดตัวที่รับไม่ได้แน่ ๆ ออกแล้ว)
         final List<int[]> sourceSlots;  // ช่องต้นทางที่ดูดมา {slot, amount} — ใช้คืนกลับที่เดิม
         final Inventory sourceInventory; // ใช้ประกอบ InventoryMoveItemEvent เท่านั้น (อาจเป็น null)
+        final int taken;                // ดูดออกมาทั้งหมดกี่ชิ้น — เทียบกับ remaining ตอนคืนของ = ส่งถึงจริงไหม
         int remaining;                  // ยังเหลือต้องส่งอีกกี่ชิ้น
 
-        TypeJob(ItemStack proto, int remaining, List<Location> dests, List<int[]> sourceSlots,
+        TypeJob(ItemStack proto, int taken, List<PipeOutput> outputs, List<int[]> sourceSlots,
                 Inventory sourceInventory) {
             this.proto = proto;
-            this.remaining = remaining;
-            this.dests = dests;
+            this.taken = taken;
+            this.remaining = taken;
+            this.outputs = outputs;
             this.sourceSlots = sourceSlots;
             this.sourceInventory = sourceInventory;
         }
@@ -119,12 +125,31 @@ public final class ItemTransferService {
             return Collections.emptyList();
         }
 
-        // 1 รอบ = 1 ชนิดเท่านั้น: เลือกชนิดแรก (ตามลำดับช่อง) ที่ route ไปถึง output ได้
-        // (ถ้าชนิดแรกไปไม่ได้เพราะโดน filter/ไม่มีปลายทาง จะข้ามไปลองชนิดถัดไป เพื่อไม่ให้ท่อตัน)
+        // เตา/แท่นปรุงยา: ดูดได้เฉพาะช่องที่ hopper ใต้กล่องดูดได้ (เตา = ช่องผลลัพธ์) ไม่งั้นของดิบที่รอเผา
+        // จะถูกดึงออกไปก่อนผลลัพธ์; กล่องทั่วไปและ crafter = ทุกช่องตามลำดับเหมือนเดิม
+        SlotRules.Kind kind = containers.layoutOf(net.sourceContainer(), source).kind();
+        ItemStack[] contents = source.getContents();
+        int[] order = SlotRules.extractOrder(kind);
+        int candidates = order == null ? contents.length : order.length;
+
+        // inventory ของปลายทางที่อ่านได้บนเธรดนี้ อ่านครั้งเดียวต่อ pulse ไม่ว่าจะถามกี่ชนิด
+        // (เครื่องคัดแยกที่ปลายทางเต็มหลายใบจะถามซ้ำทุกชนิดในกล่องต้นทาง)
+        Map<Location, Inventory> destInventories = new HashMap<>();
+
+        // 1 รอบ = 1 ชนิดเท่านั้น: เลือกชนิดแรก (ตามลำดับช่อง) ที่มี output รับได้จริง
+        // (ถ้าชนิดแรกไปไม่ได้เพราะโดน filter/ไม่มีปลายทาง/ปลายทางเต็ม จะข้ามไปลองชนิดถัดไป เพื่อไม่ให้ท่อตัน)
         List<ItemStack> seen = new ArrayList<>();
-        for (ItemStack stack : source.getContents()) {
+        for (int k = 0; k < candidates; k++) {
+            int slot = order == null ? k : order[k];
+            if (slot < 0 || slot >= contents.length) {
+                continue;
+            }
+            ItemStack stack = contents[slot];
             if (stack == null || stack.getType() == Material.AIR || stack.getAmount() <= 0) {
                 continue;
+            }
+            if (!SlotRules.canExtract(kind, slot, stack)) {
+                continue; // ช่องนี้ดูดของชิ้นนี้ไม่ได้ (เช่นถ่านในช่องเชื้อเพลิงของเตา)
             }
             if (alreadySeen(seen, stack)) {
                 continue;
@@ -134,24 +159,16 @@ public final class ItemTransferService {
             ItemStack proto = stack.clone();
             proto.setAmount(1);
 
-            List<PipeOutput> route = router.route(net, proto, frames);
-            // คัดปลายทางที่ "รับชนิดนี้ไม่ได้แน่ ๆ" ออกตั้งแต่ตอนนี้ (ตัดสินจาก Material ที่จำไว้ตอนค้นท่อ
-            // จึงไม่ต้องแตะ region อื่น) ถ้าไม่เหลือปลายทางเลยให้ข้ามไปลองชนิดถัดไป — ไม่งั้นท่อจะดูด
-            // ของชนิดนี้ออกมาแล้วคืนกลับวนทุก pulse จนของชนิดอื่นไม่มีวันได้ไป
-            List<Location> dests = new ArrayList<>(route.size());
-            for (PipeOutput out : route) {
-                if (ContainerAccess.canHold(out.destMaterial(), proto)) {
-                    dests.add(out.destContainer());
-                }
-            }
-            if (dests.isEmpty()) {
-                continue; // ชนิดนี้ไปไหนไม่ได้ -> ลองชนิดถัดไป
+            List<PipeOutput> outputs = outputsFor(net, proto, frames, destInventories);
+            if (outputs.isEmpty()) {
+                continue; // ชนิดนี้ไปไหนไม่ได้ตอนนี้ -> ลองชนิดถัดไป
             }
 
             // เพดานต่อรอบ: ปกติ items-per-cycle; แต่ของที่ stack ไม่ได้ (maxStackSize<=1) ส่งได้แค่ 1 ชิ้น
             int cap = proto.getMaxStackSize() <= 1 ? 1 : config.itemsPerCycle();
             BigInteger before = containers.trueCount(net.sourceContainer(), source, proto);
-            InventoryOps.Taken taken = InventoryOps.removeUpTo(source, proto, cap);
+            InventoryOps.Taken taken =
+                    InventoryOps.removeUpTo(source, proto, cap, SlotRules.removableSlots(kind, proto));
             if (taken.total() <= 0) {
                 continue;
             }
@@ -179,25 +196,75 @@ public final class ItemTransferService {
                 return Collections.emptyList();
             }
 
-            // ดูดของออกจากต้นทางสำเร็จ -> เอฟเฟกต์ที่ต้นทาง (เราอยู่บน region ต้นทางอยู่แล้ว)
-            playEffect(net.sourceContainer());
             // ได้ชนิดที่จะส่งแล้ว -> คืน job เดียว แล้วหยุด (ไม่ส่งชนิดอื่นในรอบนี้)
+            // เอฟเฟกต์ที่ต้นทางย้ายไปเล่นตอนคืนของ — เมื่อรู้แล้วว่ามีของถึงปลายทางจริง (ดู returnLeftovers)
             return Collections.singletonList(
-                    new TypeJob(proto, taken.total(), dests, taken.slots(), source));
+                    new TypeJob(proto, taken.total(), outputs, taken.slots(), source));
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * output ที่ของชนิดนี้ไปได้ "จริงตอนนี้" เรียงตามลำดับความสำคัญเดิมของ {@link PipeRouter} — ตัดสองแบบ:
+     * <ol>
+     *   <li>รับชนิดนี้ไม่ได้แน่ ๆ จาก Material ที่จำไว้ตอนค้นท่อ + ด้านที่ท่อเข้า (shulker ซ้อน shulker /
+     *       ช่องของเตา-แท่นปรุงยา) — ไม่ต้องแตะ region อื่นจึงใช้ได้กับทุก output (§4.1f)</li>
+     *   <li>ปลายทางที่อ่านได้บนเธรดนี้และไม่มีที่ให้แม้ชิ้นเดียว — เดิมเลือกชนิดแรกที่มีปลายทาง "รับชนิดได้"
+     *       โดยไม่ดูว่าเต็มไหม: ชนิดที่กล่องปลายทางเต็มถูกดูดออก-ยัดไม่ลง-คืนกลับทุก pulse และของชนิดอื่น
+     *       ที่อยู่หลังมันไม่มีวันได้ไป (เครื่องคัดแยกหยุดทั้งเครื่องเพราะกล่องเดียวเต็ม)</li>
+     * </ol>
+     * output ที่ถูกตัดจะไม่ถูกลองในเฟส insert ด้วย (ไม่ยิง InventoryMoveItemEvent ให้มัน)
+     * ปลายทางบน region อื่น (Folia) อ่านจากที่นี่ไม่ได้ → ไม่รู้ → คงไว้ให้เฟส insert ตัดสินเหมือนเดิม
+     */
+    private List<PipeOutput> outputsFor(PipeNetwork net, ItemStack proto, FrameIndex frames,
+                                        Map<Location, Inventory> destInventories) {
+        List<PipeOutput> route = router.route(net, proto, frames);
+        List<PipeOutput> usable = new ArrayList<>(route.size());
+        for (PipeOutput out : route) {
+            if (!ContainerAccess.canHold(out.destMaterial(), out.entryFace(), proto)) {
+                continue;
+            }
+            if (certainlyNoRoom(out, proto, destInventories)) {
+                continue;
+            }
+            usable.add(out);
+        }
+        return usable;
+    }
+
+    /**
+     * true = ยืนยันได้ว่าปลายทางนี้รับชนิดนี้ไม่ได้เลยตอนนี้ — "ยืนยันได้" เฉพาะกล่องที่เธรดนี้อ่านได้
+     * ({@code ownsCurrentThread}: เสมอบน Bukkit/Paper, region เดียวกันบน Folia) อ่านแล้วพัง = ไม่รู้ = false
+     */
+    private boolean certainlyNoRoom(PipeOutput out, ItemStack proto, Map<Location, Inventory> destInventories) {
+        Location dest = out.destContainer();
+        if (!regions.ownsCurrentThread(dest)) {
+            return false;
+        }
+        try {
+            Inventory inv;
+            if (destInventories.containsKey(dest)) {
+                inv = destInventories.get(dest);
+            } else {
+                inv = inventoryAt(dest);
+                destInventories.put(dest, inv);
+            }
+            return !containers.hasRoomFor(dest, inv, out.entryFace(), proto);
+        } catch (RuntimeException ex) {
+            return false;
+        }
     }
 
     // --- เฟส 2: เติมของลง output ตามลำดับ (chain ข้าม region) ---
     private void distribute(PipeNetwork net, List<TypeJob> jobs) {
         CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
         for (TypeJob job : jobs) {
-            for (Location dest : job.dests) {
+            for (PipeOutput out : job.outputs) {
                 chain = chain.thenCompose(v -> {
                     if (job.remaining <= 0) {
                         return CompletableFuture.completedFuture(null);
                     }
-                    return regions.at(dest, () -> insertStep(net, job, dest));
+                    return regions.at(out.destContainer(), () -> insertStep(net, job, out));
                 });
             }
         }
@@ -226,7 +293,8 @@ public final class ItemTransferService {
                 });
     }
 
-    private void insertStep(PipeNetwork net, TypeJob job, Location dest) {
+    private void insertStep(PipeNetwork net, TypeJob job, PipeOutput out) {
+        Location dest = out.destContainer();
         Inventory inv;
         BigInteger before;
         try {
@@ -253,24 +321,20 @@ public final class ItemTransferService {
         int sent = job.remaining;
         int inserted;
         try {
-            // หั่นเป็นกองละไม่เกิน maxStackSize ของไอเทมก่อนยัด: addItem ของ CraftBukkit วางลงช่องว่าง
-            // โดยเทียบกับเพดานของ inventory (64) ไม่ใช่ของไอเทม ของ stack 16 (ender pearl, ไข่, ป้าย)
-            // ก้อนละ 32 จะกลายเป็นกองเกินขนาดในช่องเดียว หรือถูกตัดทิ้งเงียบ ๆ บนเวอร์ชันที่บีบขนาดตอน setItem
-            int left = 0;
-            for (ItemStack s : inv.addItem(stacksOf(job.proto, sent)).values()) {
-                left += s.getAmount();
-            }
+            // กล่องทั่วไป = addItem (หั่นกองตาม maxStackSize ก่อน); เตา / แท่นปรุงยา / crafter = ใส่เฉพาะช่องที่
+            // hopper ใส่ได้ผ่านด้านที่ output piston ประกบ — ดู ContainerAccess#insert
+            int left = containers.insert(dest, inv, out.entryFace(), job.proto, sent);
             inserted = sent - left;
             job.remaining = left;
         } catch (RuntimeException ex) {
-            // addItem พังกลางคัน: อาจใส่ลงไปได้บางส่วนแล้ว จึงต้อง "วัดของจริง" เอา
+            // ใส่พังกลางคัน: อาจใส่ลงไปได้บางส่วนแล้ว จึงต้อง "วัดของจริง" เอา
             // ถ้าเดามั่ว ๆ ว่าไม่เข้าเลยแล้วคืนต้นทางทั้งก้อน จะกลายเป็น dupe เท่าที่เข้าไปแล้ว
             LOG.log(Level.WARNING, lang.msg("transfer.insert-failed"), ex);
             job.remaining = sent - gainOf(dest, inv, job.proto, before, sent);
             return;
         }
 
-        // --- ด่านฝั่งปลายทาง: กล่องต้องได้ของเพิ่มเท่าที่ addItem บอกว่ารับไป ---
+        // --- ด่านฝั่งปลายทาง: กล่องต้องได้ของเพิ่มเท่าที่การใส่ (addItem / setItem รายช่อง) บอกว่ารับไป ---
         // ไม่สมมาตรกับฝั่งต้นทางโดยตั้งใจ: ตรงนี้ของ "ออกจากมือเราไปแล้ว" ถ้าเดาว่ามันไม่ได้เก็บ
         // แล้วดึงกลับไปคืนต้นทาง แต่จริง ๆ มันเก็บไว้ = dupe ทันที จึงได้แค่ตรวจจับ + ขึ้นบัญชีดำ
         // ไม่พยายามกู้ของรอบนี้ ผลคือแย่ที่สุด = เสียหายรอบเดียวต่อกล่อง แล้วไม่แตะมันอีกเลย
@@ -348,52 +412,84 @@ public final class ItemTransferService {
 
     // --- เฟส 3: คืนของที่เหลือกลับต้นทาง ---
     private void returnLeftovers(PipeNetwork net, List<TypeJob> jobs) {
+        // มีของถึงปลายทางจริงอย่างน้อยหนึ่งชิ้นไหม — ต้องดูก่อนคืนของ (การคืนของแก้ remaining)
+        // เดิมเอฟเฟกต์ที่ต้นทางเล่นทันทีหลังดูด: ปลายทางเต็มแล้วจ่ายไฟค้าง ต้นทางจึงมีเสียง/particle ทุก pulse
+        // ทั้งที่ของแค่ถูกดูดออกแล้วคืนกลับ ผู้เล่นแยกไม่ออกว่าท่อทำงานหรือตัน
+        // (งานที่สร้างตอนยกเลิกรอบในเฟสดูดมี taken == remaining เสมอ จึงไม่มีเอฟเฟกต์โดยธรรมชาติ)
+        boolean delivered = false;
+        for (TypeJob job : jobs) {
+            if (job.remaining < job.taken) {
+                delivered = true;
+                break;
+            }
+        }
         try {
-            Inventory source = inventoryAt(net.sourceContainer());
-
-            // 1) คืนเข้า "ช่องเดิม" ที่ดูดออกมาก่อน — ถ้าปลายทางเต็มสนิท ผังกล่องต้นทางจะเหมือนเดิมเป๊ะ
-            //    (ไม่งั้น addItem จะยัดลงช่องแรกที่ว่าง = ของค่อย ๆ ถูกยุบมารวมช่องต้น ๆ ทุก pulse)
-            if (source != null) {
-                for (TypeJob job : jobs) {
-                    job.remaining = InventoryOps.restoreToOriginalSlots(
-                            source, job.proto, job.remaining, job.sourceSlots);
-                }
-            }
-
-            // 2) ส่วนที่คืนช่องเดิมไม่ได้ (ถูกยึดไประหว่างรอบ) -> ยัดที่ไหนก็ได้ในต้นทาง
-            List<ItemStack> toReturn = new ArrayList<>();
-            for (TypeJob job : jobs) {
-                if (job.remaining > 0) {
-                    Collections.addAll(toReturn, stacksOf(job.proto, job.remaining));
-                    job.remaining = 0;
-                }
-            }
-            if (toReturn.isEmpty()) {
-                return;
-            }
-
-            if (source != null) {
-                Map<Integer, ItemStack> still = source.addItem(toReturn.toArray(new ItemStack[0]));
-                if (!still.isEmpty()) {
-                    dropItems(net.sourceContainer(), still.values());
-                }
-            } else {
-                dropItems(net.sourceContainer(), toReturn);
-            }
+            putBack(net, jobs);
         } catch (RuntimeException ex) {
             LOG.log(Level.WARNING, lang.msg("transfer.return-failed"), ex);
         }
+        if (delivered) {
+            playEffect(net.sourceContainer()); // อยู่บน region ต้นทางอยู่แล้ว
+        }
     }
 
-    /** ของชนิด proto จำนวน amount หั่นเป็นกองละไม่เกิน maxStackSize (ใช้ทั้งตอนยัดปลายทางและตอนคืนต้นทาง) */
-    private static ItemStack[] stacksOf(ItemStack proto, int amount) {
-        int maxStack = Math.max(1, proto.getMaxStackSize());
-        ItemStack[] stacks = new ItemStack[(amount + maxStack - 1) / maxStack];
-        for (int i = 0; i < stacks.length; i++) {
-            stacks[i] = proto.clone();
-            stacks[i].setAmount(Math.min(maxStack, amount - i * maxStack));
+    private void putBack(PipeNetwork net, List<TypeJob> jobs) {
+        Location sourceLoc = net.sourceContainer();
+        Inventory source = inventoryAt(sourceLoc);
+        SlotRules.Layout layout = source == null
+                ? SlotRules.Layout.GENERIC
+                : containers.layoutOf(sourceLoc, source);
+
+        // 1) คืนเข้า "ช่องเดิม" ที่ดูดออกมาก่อน — ถ้าปลายทางเต็มสนิท ผังกล่องต้นทางจะเหมือนเดิมเป๊ะ
+        //    (ไม่งั้น addItem จะยัดลงช่องแรกที่ว่าง = ของค่อย ๆ ถูกยุบมารวมช่องต้น ๆ ทุก pulse)
+        //    crafter: ข้ามช่องที่ผู้เล่นเพิ่งปิดระหว่างรอบ (setItem ของ vanilla จะเปิดช่องนั้นคืน)
+        if (source != null) {
+            boolean[] skip = layout.kind() == SlotRules.Kind.CRAFTER ? layout.disabled() : null;
+            for (TypeJob job : jobs) {
+                job.remaining = InventoryOps.restoreToOriginalSlots(
+                        source, job.proto, job.remaining, job.sourceSlots, skip);
+            }
         }
-        return stacks;
+
+        // 2) ส่วนที่คืนช่องเดิมไม่ได้ (ถูกยึดไประหว่างรอบ) -> ยัดที่อื่นในต้นทาง
+        if (source != null && layout.slotted()) {
+            // เตา / แท่นปรุงยา / crafter: addItem ยัดลงช่องไหนก็ได้ (ผลลัพธ์กลับเข้าช่องวัตถุดิบจนเตาตัน,
+            // ยาลงช่องวัตถุดิบ, ช่องที่ปิดของ crafter ถูกเปิด) -> ใช้เฉพาะช่องที่ของ "กลับเข้าได้ถูกกฎ"
+            // ที่เหลือ drop ที่ต้นทางเหมือนกรณีกล่องเต็ม
+            for (TypeJob job : jobs) {
+                if (job.remaining <= 0) {
+                    continue;
+                }
+                int[] plan = SlotRules.planReturn(layout, job.proto, job.remaining, source.getContents(),
+                        InventoryOps.slotCap(source, job.proto));
+                int left = job.remaining - InventoryOps.addToSlots(source, job.proto, plan);
+                job.remaining = 0;
+                if (left > 0) {
+                    dropItems(sourceLoc, Arrays.asList(InventoryOps.stacksOf(job.proto, left)));
+                }
+            }
+            return;
+        }
+
+        List<ItemStack> toReturn = new ArrayList<>();
+        for (TypeJob job : jobs) {
+            if (job.remaining > 0) {
+                Collections.addAll(toReturn, InventoryOps.stacksOf(job.proto, job.remaining));
+                job.remaining = 0;
+            }
+        }
+        if (toReturn.isEmpty()) {
+            return;
+        }
+
+        if (source != null) {
+            Map<Integer, ItemStack> still = source.addItem(toReturn.toArray(new ItemStack[0]));
+            if (!still.isEmpty()) {
+                dropItems(sourceLoc, still.values());
+            }
+        } else {
+            dropItems(sourceLoc, toReturn);
+        }
     }
 
     private static String describe(Location loc) {
@@ -416,18 +512,18 @@ public final class ItemTransferService {
 
     /**
      * เสียง + particle เล็ก ๆ ตอนย้ายของสำเร็จ (ให้ผู้เล่นแยกออกว่าท่อทำงาน ไม่ใช่พัง)
-     * ต้องเรียกบน region ของ loc เท่านั้น (Folia). ห่อ Throwable ไว้เพราะชื่อ Particle/Sound
-     * อาจต่างข้ามเวอร์ชัน — เอฟเฟกต์พังห้ามทำให้การย้ายของพัง/ของหาย
+     * ต้องเรียกบน region ของ loc เท่านั้น (Folia). ห่อ Throwable ไว้ทั้งก้อน (รวมการอ่าน world) เพราะชื่อ
+     * Particle/Sound อาจต่างข้ามเวอร์ชัน และเมธอดนี้ถูกเรียกในเฟสคืนของ — เอฟเฟกต์พังห้ามทำให้การย้ายของพัง/ของหาย
      */
     private void playEffect(Location loc) {
         if (!config.effectsEnabled()) {
             return;
         }
-        World world = loc.getWorld();
-        if (world == null) {
-            return;
-        }
         try {
+            World world = loc.getWorld();
+            if (world == null) {
+                return;
+            }
             Location at = loc.clone().add(0.5, 1.0, 0.5);
             world.spawnParticle(Particle.CRIT, at, 6, 0.2, 0.2, 0.2, 0.0);
             world.playSound(loc, Sound.BLOCK_DISPENSER_DISPENSE, 0.4f, 1.4f);
