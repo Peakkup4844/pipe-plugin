@@ -48,11 +48,17 @@ effects: true
 # names the inventory class -- please report it.
 skip-plugin-managed-chests: true
 
-# Fire an InventoryMoveItemEvent for every insert a pipe makes, the same event vanilla hoppers
-# use. This is what lets land-protection plugins (WorldGuard, GriefPrevention, Towny, LWC) and
-# logging plugins (CoreProtect) see a pipe transfer and block or record it. With it off, anyone
-# can point a sticky piston at a chest inside someone else's claim and drain it, because nothing
-# else on the server ever learns that the items moved.
+# Fire an InventoryMoveItemEvent for every output a pipe is about to use, the same event vanilla
+# hoppers use. This is what lets land-protection plugins (WorldGuard, GriefPrevention, Towny, LWC)
+# and logging plugins (CoreProtect) see a pipe transfer and block or record it. With it off, anyone
+# can point a sticky piston at a chest inside someone else's claim and drain it (or an output piston
+# at someone's locked chest and fill it), because nothing else on the server ever learns that the
+# items moved.
+#
+# The event is fired twice per output -- once checking the source side, once checking the
+# destination side -- because protection plugins only check the side that did not start the move.
+# It is asked before anything is taken out, so a refused output is skipped like a full one and the
+# pipe moves on to the next item type.
 #
 # true  = pipes obey the same protections hoppers do (default)
 # false = pipes move items silently. Only turn this off on a server with no claims at all, or if

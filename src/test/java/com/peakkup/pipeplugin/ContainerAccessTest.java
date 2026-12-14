@@ -9,6 +9,7 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.DoubleChestInventory;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.BeforeAll;
@@ -150,6 +151,41 @@ class ContainerAccessTest {
         assertTrue(access.distrust(loc));
         assertFalse(access.distrust(loc));
         assertFalse(access.distrust(new Location(WORLD, 10, 64, 10)), "Location คนละ object ก็ต้องนับเป็นใบเดิม");
+    }
+
+    @Test
+    void distrustingADoubleChestCoversBothHalves() {
+        // double chest = inventory ก้อนเดียวผ่านบล็อกสองก้อน — ขึ้นบัญชีดำแค่ซีกที่ท่อแตะ
+        // ท่ออีกเส้นที่แตะอีกซีกจะใช้ inventory เดิมแล้วเสียหายได้อีกรอบ
+        ContainerAccess access = accessAllowingEverything();
+        Location left = new Location(WORLD, 20, 64, 20);
+        Location right = new Location(WORLD, 21, 64, 20);
+        Inventory leftHalf = mock(Inventory.class);
+        Inventory rightHalf = mock(Inventory.class);
+        when(leftHalf.getLocation()).thenReturn(left);
+        when(rightHalf.getLocation()).thenReturn(right);
+        DoubleChestInventory both = mock(DoubleChestInventory.class);
+        when(both.getLeftSide()).thenReturn(leftHalf);
+        when(both.getRightSide()).thenReturn(rightHalf);
+
+        assertTrue(access.distrust(left, both), "ครั้งแรกของตำแหน่งที่ท่อแตะ");
+
+        assertTrue(access.isDistrusted(left));
+        assertTrue(access.isDistrusted(right), "อีกซีกต้องโดนด้วย");
+        assertFalse(access.distrust(right, both), "เตือนครั้งเดียวต่อกล่อง");
+    }
+
+    @Test
+    void describingALocationWhoseWorldWasUnloadedDoesNotThrow() {
+        // Location#getWorld() โยน "World unloaded" แทนการคืน null — ข้อความเตือนเรื่องของหายต้องยังพิมพ์ได้
+        Location loc = new Location(mockWorld("gone"), 1, 2, 3) {
+            @Override
+            public World getWorld() {
+                throw new IllegalArgumentException("World unloaded");
+            }
+        };
+        assertNull(ContainerAccess.worldOf(loc));
+        assertEquals("? 1,2,3", ContainerAccess.describe(loc));
     }
 
     @Test

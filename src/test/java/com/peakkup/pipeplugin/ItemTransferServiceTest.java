@@ -41,6 +41,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -197,10 +198,115 @@ class ItemTransferServiceTest {
                 moves.add(move);
             }
         }
-        assertEquals(1, moves.size(), "ยิงเฉพาะ output ที่ถูกลองใส่จริง");
-        assertSame(free, moves.get(0).getDestination());
+        // ยิงเฉพาะ output ที่ถูกลองใส่จริง — ครั้งละสองอีเวนต์ (ตรวจฝั่งต้นทาง + ฝั่งปลายทาง) ดูเทสต์ข้างล่าง
+        assertEquals(2, moves.size(), "ยิงเฉพาะ output ที่ถูกลองใส่จริง");
+        for (InventoryMoveItemEvent move : moves) {
+            assertSame(free, move.getDestination());
+        }
         assertEquals(10, TestInventory.count(free, Material.DIRT));
         verify(full, never()).addItem(any(ItemStack[].class));
+    }
+
+    // ------------------------------------------------------------------
+    // ปลั๊กอินป้องกัน: ต้องตรวจได้ทั้งฝั่งต้นทางและฝั่งปลายทาง และ output ที่ถูกปฏิเสธต้องไม่ทำให้ท่อตัน
+    // ------------------------------------------------------------------
+
+    @Test
+    void theDestinationSideIsOfferedToProtectionPluginsToo() {
+        // WorldGuard/LWC ตรวจเฉพาะฝั่งที่ไม่ใช่ initiator: ถ้ายิงแต่แบบ initiator = ปลายทาง (แบบเดิม) กล่องปลายทางที่ล็อกไว้
+        // จะไม่ถูกตรวจเลย ผู้เล่นเอา output piston ไปจ่อกล่องคนอื่นแล้วยัดของเข้าไปได้ — ปลั๊กอินที่ปฏิเสธฝั่งปลายทาง
+        // (เห็นอีเวนต์ที่ initiator = ต้นทาง) ต้องหยุดการย้ายได้
+        when(config.callInventoryMoveEvent()).thenReturn(true);
+        PluginManager plugins = BukkitStub.pluginManager();
+        Inventory src = container(source, Material.CHEST, InventoryType.CHEST,
+                TestInventory.chest(new ItemStack(Material.DIRT, 10)));
+        Location lockedLoc = w.loc(3, 0, 0);
+        Inventory locked = container(lockedLoc, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        PipeOutput out = output(lockedLoc, BlockFace.WEST, Material.CHEST);
+        routes.put(Material.DIRT, List.of(out));
+        doAnswer(call -> {
+            if (call.getArgument(0) instanceof InventoryMoveItemEvent move
+                    && move.getInitiator() == move.getSource()) {
+                move.setCancelled(true); // ปลั๊กอินที่ห้ามยัดของเข้ากล่องนี้
+            }
+            return null;
+        }).when(plugins).callEvent(any());
+        try {
+            PipeNetwork net = network(out);
+            service.transfer(net);
+
+            assertEquals(0, TestInventory.count(locked, Material.DIRT), "ห้ามมีของเข้ากล่องที่ถูกป้องกัน");
+            assertEquals(10, TestInventory.amount(src, 0));
+            assertTrue(net.tryAcquire());
+        } finally {
+            reset(plugins);
+        }
+    }
+
+    @Test
+    void aTypeWhoseOnlyOutputIsRefusedDoesNotHoldUpTheNextType() {
+        // เพชรช่องแรกไปได้แค่กล่องที่ปลั๊กอินป้องกันปฏิเสธ — เดิม: เลือกเพชรทุก pulse ดูดออก ถูกยกเลิก คืนกลับ วนไป
+        // เหล็กช่องถัดไปไม่มีวันได้ไป ตอนนี้ต้องถามก่อนดูด แล้วข้ามไปชนิดถัดไปเหมือนปลายทางเต็ม
+        when(config.callInventoryMoveEvent()).thenReturn(true);
+        PluginManager plugins = BukkitStub.pluginManager();
+        Inventory src = container(source, Material.CHEST, InventoryType.CHEST, TestInventory.chest(
+                new ItemStack(Material.DIAMOND, 10), new ItemStack(Material.IRON_INGOT, 10)));
+        Location vaultLoc = w.loc(3, 0, 0);
+        Location ironLoc = w.loc(3, 0, 2);
+        Inventory vault = container(vaultLoc, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        Inventory ironChest = container(ironLoc, Material.CHEST, InventoryType.CHEST, new ItemStack[27]);
+        PipeOutput toVault = output(vaultLoc, BlockFace.WEST, Material.CHEST);
+        PipeOutput toIron = output(ironLoc, BlockFace.WEST, Material.CHEST);
+        routes.put(Material.DIAMOND, List.of(toVault));
+        routes.put(Material.IRON_INGOT, List.of(toIron));
+        doAnswer(call -> {
+            if (call.getArgument(0) instanceof InventoryMoveItemEvent move && move.getDestination() == vault) {
+                move.setCancelled(true);
+            }
+            return null;
+        }).when(plugins).callEvent(any());
+        try {
+            PipeNetwork net = network(toVault, toIron);
+            service.transfer(net);
+
+            assertEquals(10, TestInventory.count(ironChest, Material.IRON_INGOT), "เหล็กต้องไปถึงกล่องของมัน");
+            assertEquals(0, TestInventory.count(vault, Material.DIAMOND));
+            assertEquals(10, TestInventory.amount(src, 0), "เพชรอยู่ช่องเดิม");
+            verify(src, never()).setItem(eq(0), any()); // เพชรไม่ถูกดูดออกมาเลย
+            assertTrue(net.tryAcquire());
+        } finally {
+            reset(plugins);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ด่านนับของฝั่งปลายทาง
+    // ------------------------------------------------------------------
+
+    @Test
+    void itemsADestinationKeptAreNotAlsoReturnedEvenIfItClaimedNotToTakeThem() {
+        // กล่องที่ addItem "บอกว่ารับไม่ได้" แต่จริง ๆ เก็บไว้แล้ว — เดิมของส่วนนั้นถูกคืนต้นทางซ้ำอีกชุด = dupe
+        Inventory src = container(source, Material.CHEST, InventoryType.CHEST,
+                TestInventory.chest(new ItemStack(Material.DIRT, 10)));
+        Location destLoc = w.loc(3, 0, 0);
+        ItemStack[] destSlots = new ItemStack[27];
+        Inventory liar = container(destLoc, Material.CHEST, InventoryType.CHEST, destSlots);
+        doAnswer(call -> {
+            ItemStack[] items = (ItemStack[]) call.getRawArguments()[0];
+            HashMap<Integer, ItemStack> claimedLeftover = new HashMap<>();
+            for (int i = 0; i < items.length; i++) {
+                destSlots[i] = items[i].clone();  // เก็บจริง...
+                claimedLeftover.put(i, items[i]); // ...แต่รายงานว่าไม่ได้เก็บ
+            }
+            return claimedLeftover;
+        }).when(liar).addItem(any(ItemStack[].class));
+        PipeOutput out = output(destLoc, BlockFace.WEST, Material.CHEST);
+        routes.put(Material.DIRT, List.of(out));
+
+        service.transfer(network(out));
+
+        assertEquals(10, TestInventory.count(liar, Material.DIRT));
+        assertEquals(0, TestInventory.count(src, Material.DIRT), "ของที่ปลายทางเก็บไว้แล้วห้ามโผล่ที่ต้นทางอีก");
     }
 
     // ------------------------------------------------------------------

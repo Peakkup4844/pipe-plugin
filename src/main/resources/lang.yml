@@ -11,6 +11,10 @@ config:
   # Logged every start so the setting that actually took effect is visible. If this says
   # "all" when you listed materials, the list did not load -- see the note in config.yml.
   allowed-containers: "Allowed containers: {value}"
+  # Warned when an option holds something that is not a valid value for it (a word where a number
+  # belongs, "maybe" for true/false, an unknown filter-match). Numbers and true/false written in
+  # quotes are accepted. {key} = option, {value} = what was written, {default} = value used instead.
+  invalid-value: "{key}: '{value}' is not a valid value; using {default}"
 
 # Detection of storage plugins that keep item data outside the vanilla block inventory.
 external-storage:
@@ -48,7 +52,9 @@ transfer:
   # A listener of another plugin threw while handling our InventoryMoveItemEvent. The move is
   # allowed through rather than held back, so a broken listener cannot strand items in a pipe.
   move-event-failed: "A plugin threw while handling the pipe's InventoryMoveItemEvent; the transfer was allowed through"
-  return-failed: "Failed returning leftovers to source"
+  # Returning leftovers to the source failed part-way. {count} is how many items were still in flight
+  # at that moment (an upper bound: some may already have been put back).
+  return-failed: "Failed returning leftovers to the source at {loc}; up to {count} item(s) still in flight may have been lost"
   # Last-resort warning: the return phase could not even be scheduled (world unloaded mid-cycle),
   # so items still in flight had nowhere to go. This is the only case where a pipe can lose items.
   return-schedule-failed: "Could not schedule the return phase at {loc}; {count} item(s) still in flight were lost"
@@ -60,3 +66,10 @@ transfer:
   # Nothing is taken back (that would duplicate items if it really did store them); the container is
   # simply never used again, so this can cost at most one cycle.
   dest-not-conserved: "Destination container at {loc} ({inv}) accepted {sent} item(s) but only gained {gained}; it will be ignored from now on. Its contents are managed by another plugin - keep pipes away from it, and please report the block and the plugin that owns it."
+  # Logged once per container when inserting into it failed with an error and its contents could not
+  # be counted afterwards, so there is no way to know how much it kept. The items are returned to the
+  # source and the container is never used again, so this can cost at most one cycle.
+  dest-unverifiable: "Destination container at {loc} ({inv}) failed while storing items and could not be re-counted; the items were returned to the source and this container will be ignored from now on. Please report the block and the plugin that owns it."
+  # Folia only: the plugin was disabled while a cycle spanning two regions still held items, and the
+  # server will not run the rest of that cycle. Bukkit/Paper finish every cycle within one tick.
+  in-flight-at-disable: "Disabled while {count} item(s) were still in flight between regions; they could not be returned to their source"

@@ -77,6 +77,45 @@ class PipeConfigTest {
     }
 
     @Test
+    void quotedNumbersAndBooleansAreReadInsteadOfSilentlyIgnored() {
+        // getInt/getBoolean ที่ส่ง default ไปด้วยคืน default เงียบ ๆ ทุกครั้งที่ค่าไม่ใช่ Number/Boolean
+        // แอดมินที่เขียน items-per-cycle: "64" จะนึกว่าตั้งแล้วทั้งที่ท่อยังย้ายทีละ 32
+        YamlConfiguration y = new YamlConfiguration();
+        y.set("items-per-cycle", "64");
+        y.set("min-pulse-interval-ticks", " 0 ");
+        y.set("effects", "false");
+        y.set("call-inventory-move-event", "TRUE");
+        y.set("filter-match", "type");
+
+        PipeConfig c = configFrom(y);
+        assertEquals(64, c.itemsPerCycle());
+        assertEquals(0, c.minPulseIntervalTicks());
+        assertFalse(c.effectsEnabled());
+        assertTrue(c.callInventoryMoveEvent());
+        assertEquals(MatchMode.TYPE, c.matchMode());
+    }
+
+    @Test
+    void unreadableValuesFallBackToTheDefaults() {
+        YamlConfiguration y = new YamlConfiguration();
+        y.set("items-per-cycle", "lots");
+        y.set("effects", "maybe");
+        y.set("filter-match", "EXACT");
+
+        PipeConfig c = configFrom(y);
+        assertEquals(32, c.itemsPerCycle());
+        assertTrue(c.effectsEnabled());
+        assertEquals(MatchMode.SIMILAR, c.matchMode());
+    }
+
+    @Test
+    void theRateLimitIsExposedInTicks() {
+        YamlConfiguration y = new YamlConfiguration();
+        y.set("min-pulse-interval-ticks", 7);
+        assertEquals(7, configFrom(y).minPulseIntervalTicks());
+    }
+
+    @Test
     void clampsNonPositiveNumbers() {
         YamlConfiguration y = new YamlConfiguration();
         y.set("items-per-cycle", 0);

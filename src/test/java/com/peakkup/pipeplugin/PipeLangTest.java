@@ -82,7 +82,10 @@ class PipeLangTest {
         PipeLang lang = langWith(folder, "", bundled);
         for (String key : new String[] {
                 "plugin-enabled",
-                "config.unknown-container", "config.allowed-containers",
+                "config.unknown-container", "config.allowed-containers", "config.invalid-value",
+                "transfer.dest-unverifiable", "transfer.in-flight-at-disable",
+                "transfer.move-event-failed", "external-storage.hooked-no-storage-units",
+                "discovery.too-long", "discovery.too-large", "discovery.mixed-colours",
                 "external-storage.hooked", "external-storage.hook-failed",
                 "external-storage.foreign-inventory",
                 "transfer.frame-scan-failed", "transfer.schedule-failed",

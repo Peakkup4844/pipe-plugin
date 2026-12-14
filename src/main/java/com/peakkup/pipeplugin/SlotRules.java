@@ -134,11 +134,15 @@ final class SlotRules {
      * <p>STONE / SLIME_BLOCK / COBWEB เป็นบล็อกที่มีมาตั้งแต่ก่อนนั้นนานแล้ว ถ้า resolve ทีละชื่อเฉย ๆ
      * เซิร์ฟ 1.20.x จะรับหินลงช่องวัตถุดิบทั้งที่ไม่มีสูตร (หินค้างช่องนั้นจนผู้เล่นมาหยิบออกเอง เพราะท่อ
      * ดูดช่องวัตถุดิบออกไม่ได้) จึงรับทั้งชุดก็ต่อเมื่อ {@link #INGREDIENTS_1_21_MARKER} มีอยู่จริง
-     * — BREEZE_ROD เป็นไอเทมใหม่ที่มาพร้อมสูตรชุดนี้
      */
     static final String[] INGREDIENT_NAMES_1_21 = {"BREEZE_ROD", "SLIME_BLOCK", "STONE", "COBWEB"};
 
-    static final String INGREDIENTS_1_21_MARKER = "BREEZE_ROD";
+    /**
+     * ไอเทมที่มีครั้งแรกใน 1.21 ตัวจริง = สูตรชุดข้างบนเปิดอยู่แน่ — <b>ห้ามใช้ BREEZE_ROD</b>: บน 1.20.5/1.20.6
+     * มันอยู่ใน enum Material ในฐานะไอเทมทดลอง (update_1_21) แม้โลกจะไม่ได้เปิดการทดลองนั้น ซึ่งสูตรยาชุดนี้ก็ไม่มี
+     * ท่อจะยัดหินลงแท่นปรุงยาจนตัน; แผ่นเสียง Creator เพิ่งมาใน 1.21 (ไม่เคยเป็นไอเทมทดลองของ 1.20.x)
+     */
+    static final String INGREDIENTS_1_21_MARKER = "MUSIC_DISC_CREATOR";
 
     /** วัตถุดิบที่เซิร์ฟเวอร์ตัวนี้รู้จัก — อะไรที่ไม่อยู่ในนี้ถูกปฏิเสธ (fail closed: ค้างต้นทาง/ไป output อื่น) */
     private static final Set<Material> INGREDIENTS =

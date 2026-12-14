@@ -291,10 +291,12 @@ class SlotRulesTest {
     }
 
     @Test
-    void the121IngredientsNeedTheBreezeRodToExistOnTheServer() {
-        // classpath ของเทสต์คือ API 1.20.1: ไม่มี BREEZE_ROD แต่มี STONE/SLIME_BLOCK/COBWEB เป็นบล็อกมานานแล้ว
+    void the121IngredientsNeedA121OnlyItemToExistOnTheServer() {
+        // classpath ของเทสต์คือ API 1.20.1: ไม่มี marker แต่มี STONE/SLIME_BLOCK/COBWEB เป็นบล็อกมานานแล้ว
         // ถ้ารับตามชื่อเฉย ๆ หินจะลงช่องวัตถุดิบบนเซิร์ฟ 1.20.x ทั้งที่ไม่มีสูตร แล้วค้างอยู่อย่างนั้น
         assertNull(Material.getMaterial(SlotRules.INGREDIENTS_1_21_MARKER), "สมมติฐานของเทสต์: API 1.20.1");
+        // BREEZE_ROD ใช้เป็น marker ไม่ได้: บน 1.20.5/1.20.6 มันอยู่ใน Material เป็นไอเทมทดลองแม้สูตรยาชุดนี้จะปิดอยู่
+        org.junit.jupiter.api.Assertions.assertNotEquals("BREEZE_ROD", SlotRules.INGREDIENTS_1_21_MARKER);
         assertFalse(SlotRules.isBrewingIngredient(Material.STONE));
         assertFalse(SlotRules.isBrewingIngredient(Material.SLIME_BLOCK));
         assertFalse(SlotRules.isBrewingIngredient(Material.COBWEB));

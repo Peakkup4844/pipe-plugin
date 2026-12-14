@@ -34,8 +34,6 @@ import java.util.logging.Logger;
  */
 public final class FrameIndex {
 
-    private static final Logger LOG = Logger.getLogger("PipePlugin");
-
     /** block location -> ไอเทมของ frame ทุกอันที่แปะ (gate) บล็อกนั้น */
     private final Map<Location, List<ItemStack>> gatesByBlock;
 
@@ -93,6 +91,12 @@ public final class FrameIndex {
      * ความผิดพลาดของ chunk ใด chunk หนึ่งถูกกลืน (log) และถือว่า chunk นั้นไม่มี gate (fail-open)
      */
     public static CompletableFuture<FrameIndex> buildAsync(RegionExecutor regions, PipeNetwork net, PipeLang lang) {
+        return buildAsync(regions, net, lang, Logger.getLogger("PipePlugin"));
+    }
+
+    /** เหมือนข้างบน แต่เขียน log ผ่าน logger ที่ให้มา (logger ของปลั๊กอิน = มีชื่อ [PipePlugin] กำกับบน Spigot) */
+    public static CompletableFuture<FrameIndex> buildAsync(RegionExecutor regions, PipeNetwork net, PipeLang lang,
+                                                           Logger log) {
         Map<Location, List<ItemStack>> gates = new HashMap<>();
         World world = net.inputPiston().getWorld();
         if (world == null) {
@@ -113,7 +117,7 @@ public final class FrameIndex {
                     .at(at, () -> scanChunk(world, cx, cz, gateBlocks, gates))
                     .exceptionally(e -> {
                         // อ่าน frame ใน chunk นี้ไม่ได้ -> ข้าม (ของไม่หาย, แค่ filter chunk นี้ถูกละไว้)
-                        LOG.log(Level.WARNING, lang.msg("transfer.frame-scan-failed"), e);
+                        log.log(Level.WARNING, lang.msg("transfer.frame-scan-failed"), e);
                         return null;
                     }));
         }

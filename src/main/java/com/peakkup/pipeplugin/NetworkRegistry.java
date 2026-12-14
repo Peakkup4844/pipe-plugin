@@ -18,6 +18,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * ทุก mutation ของเซตทำผ่าน {@code compute}/{@code computeIfPresent} เพื่อให้ atomic ต่อ key
  * (put กับ remove อาจมาจากคนละเธรดบน Folia) และค่าเป็น {@link ConcurrentHashMap#newKeySet}
  * เพื่อให้ iterate ใน {@link #invalidateByBlock} ได้อย่างปลอดภัย
+ *
+ * <p>เมธอดที่แก้ข้อมูล (put / remove / invalidateByBlock / clear) แก้สอง map ต่อกันหลายขั้น จึงต้องทำทีละตัว
+ * ({@code synchronized}): ถ้า invalidate จากอีก region แทรกกลาง put จะเหลือ reverse index ที่ชี้ไปหาท่อที่ไม่มีอยู่
+ * ค้างตลอดเซสชัน (PistonGuard กัน piston ตรงนั้นไปเรื่อย ๆ) — ส่วนการอ่านยังไม่ต้องล็อกเหมือนเดิม
  */
 public final class NetworkRegistry {
 
@@ -28,7 +32,7 @@ public final class NetworkRegistry {
         return byInputPiston.get(inputPiston);
     }
 
-    public void put(PipeNetwork network) {
+    public synchronized void put(PipeNetwork network) {
         Location input = network.inputPiston();
         // ลบของเก่า (ถ้ามี) ก่อน เพื่อไม่ให้ reverse index ค้าง
         remove(input);
@@ -64,7 +68,7 @@ public final class NetworkRegistry {
     }
 
     /** ลบ network ของ input piston นี้ ออกจาก cache ทั้งหมด */
-    public void remove(Location inputPiston) {
+    public synchronized void remove(Location inputPiston) {
         PipeNetwork old = byInputPiston.remove(inputPiston);
         if (old == null) {
             return;
@@ -91,7 +95,7 @@ public final class NetworkRegistry {
     }
 
     /** ถ้า block นี้เป็นส่วนของท่อใด ๆ ให้ invalidate ท่อ "ทุกเส้น" ที่ใช้ block นี้ */
-    public void invalidateByBlock(Location block) {
+    public synchronized void invalidateByBlock(Location block) {
         Set<Location> inputs = blockToInputs.get(block);
         if (inputs == null) {
             return;
@@ -102,7 +106,7 @@ public final class NetworkRegistry {
         }
     }
 
-    public void clear() {
+    public synchronized void clear() {
         byInputPiston.clear();
         blockToInputs.clear();
     }

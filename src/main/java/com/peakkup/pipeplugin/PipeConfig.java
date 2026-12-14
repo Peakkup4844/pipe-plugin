@@ -37,13 +37,13 @@ public final class PipeConfig {
         FileConfiguration cfg = plugin.getConfig();
         Logger log = plugin.getLogger();
 
-        this.itemsPerCycle = Math.max(1, cfg.getInt("items-per-cycle", 32));
-        this.maxPipeLength = Math.max(1, cfg.getInt("max-pipe-length", 64));
-        this.minPulseIntervalTicks = Math.max(0, cfg.getInt("min-pulse-interval-ticks", 2));
-        this.effects = cfg.getBoolean("effects", true);
-        this.skipPluginManagedChests = cfg.getBoolean("skip-plugin-managed-chests", true);
-        this.callInventoryMoveEvent = cfg.getBoolean("call-inventory-move-event", true);
-        this.matchMode = MatchMode.fromConfig(cfg.getString("filter-match", "SIMILAR"));
+        this.itemsPerCycle = Math.max(1, readInt(cfg, "items-per-cycle", 32, lang, log));
+        this.maxPipeLength = Math.max(1, readInt(cfg, "max-pipe-length", 64, lang, log));
+        this.minPulseIntervalTicks = Math.max(0, readInt(cfg, "min-pulse-interval-ticks", 2, lang, log));
+        this.effects = readBoolean(cfg, "effects", true, lang, log);
+        this.skipPluginManagedChests = readBoolean(cfg, "skip-plugin-managed-chests", true, lang, log);
+        this.callInventoryMoveEvent = readBoolean(cfg, "call-inventory-move-event", true, lang, log);
+        this.matchMode = readMatchMode(cfg.get("filter-match", "SIMILAR"), lang, log);
 
         this.allowedContainers = readAllowedContainers(cfg.get("allowed-containers", "all"), lang, log);
 
@@ -92,6 +92,67 @@ public final class PipeConfig {
         return set;
     }
 
+    /**
+     * ค่าตัวเลขของ key นี้ — รับทั้งตัวเลขและข้อความที่เป็นตัวเลข ({@code items-per-cycle: "64"})
+     *
+     * <p>ไม่ใช้ {@code getInt(path, def)} ตรง ๆ: มันคืน default เงียบ ๆ ทุกครั้งที่ค่าไม่ใช่ Number (เช่นเขียนในเครื่องหมายคำพูด)
+     * แอดมินจะนึกว่าตั้งไปแล้วทั้งที่ท่อยังใช้ค่าเดิม — อ่านไม่ออกจริง ๆ ให้เตือนแล้วใช้ default
+     */
+    static int readInt(FileConfiguration cfg, String path, int def, PipeLang lang, Logger log) {
+        Object raw = cfg.get(path, def);
+        if (raw instanceof Number number) {
+            return clampToInt(number.longValue());
+        }
+        if (raw instanceof String text) {
+            try {
+                return clampToInt(Long.parseLong(text.trim()));
+            } catch (NumberFormatException ignored) {
+                // ตกไปเตือนข้างล่าง
+            }
+        }
+        warnInvalid(path, raw, String.valueOf(def), lang, log);
+        return def;
+    }
+
+    /** ค่า true/false ของ key นี้ — รับข้อความ "true"/"false" ด้วย (เหตุผลเดียวกับ {@link #readInt}) */
+    static boolean readBoolean(FileConfiguration cfg, String path, boolean def, PipeLang lang, Logger log) {
+        Object raw = cfg.get(path, def);
+        if (raw instanceof Boolean value) {
+            return value;
+        }
+        if (raw instanceof String text) {
+            String t = text.trim();
+            if (t.equalsIgnoreCase("true")) {
+                return true;
+            }
+            if (t.equalsIgnoreCase("false")) {
+                return false;
+            }
+        }
+        warnInvalid(path, raw, String.valueOf(def), lang, log);
+        return def;
+    }
+
+    /** filter-match: TYPE / SIMILAR (ไม่สนตัวพิมพ์) — อย่างอื่นเตือนแล้วใช้ SIMILAR แทนการเงียบ */
+    private static MatchMode readMatchMode(Object raw, PipeLang lang, Logger log) {
+        String text = String.valueOf(raw).trim();
+        if (text.equalsIgnoreCase("TYPE")) {
+            return MatchMode.TYPE;
+        }
+        if (!text.equalsIgnoreCase("SIMILAR")) {
+            warnInvalid("filter-match", raw, "SIMILAR", lang, log);
+        }
+        return MatchMode.SIMILAR;
+    }
+
+    private static int clampToInt(long value) {
+        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, value));
+    }
+
+    private static void warnInvalid(String path, Object raw, String def, PipeLang lang, Logger log) {
+        log.warning(lang.msg("config.invalid-value", "key", path, "value", String.valueOf(raw), "default", def));
+    }
+
     private static String describe(Set<Material> materials) {
         StringBuilder sb = new StringBuilder();
         for (Material m : materials) {
@@ -108,9 +169,17 @@ public final class PipeConfig {
         return maxPipeLength;
     }
 
-    /** ช่วงเวลาขั้นต่ำระหว่าง 2 รอบของท่อเดียวกัน (มิลลิวินาที); 0 = ไม่จำกัด */
+    /** ช่วงเวลาขั้นต่ำระหว่าง 2 รอบของท่อเดียวกัน (มิลลิวินาทีที่ 20 TPS — ไว้แสดงผล); 0 = ไม่จำกัด */
     public long minPulseIntervalMillis() {
         return minPulseIntervalTicks * 50L;
+    }
+
+    /**
+     * ช่วงขั้นต่ำระหว่าง 2 รอบของท่อเดียวกัน หน่วย game tick; 0 = ไม่จำกัด — ตัวที่ใช้บังคับจริง: นับด้วยเวลาของโลก
+     * ไม่ใช่นาฬิกาจริง (tick ไม่ได้ยาว 50 ms เสมอ: ตอนเซิร์ฟวิ่งไล่ tick หลังแลค หรือ /tick sprint จะสั้นกว่านั้นมาก)
+     */
+    public int minPulseIntervalTicks() {
+        return minPulseIntervalTicks;
     }
 
     public boolean effectsEnabled() {

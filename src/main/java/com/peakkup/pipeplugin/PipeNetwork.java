@@ -301,6 +301,17 @@ public final class PipeNetwork {
         }
     }
 
+    /**
+     * ใช้ล็อก busy ตัวที่ผู้เรียกถือไว้แทนของตัวเอง — RedstoneTriggerListener ส่งล็อก "ประจำ input piston" มา
+     * ซึ่งอยู่รอดแม้ cache ของท่อจะถูกล้าง ({@link #adoptLockFrom} รับช่วงได้เฉพาะตอนที่ยังมีตัวเก่าใน cache:
+     * ถ้ามีบล็อกเปลี่ยนข้างท่อระหว่างรอบที่ยังวิ่งอยู่ ตัวเก่าหายไปแล้ว รอบใหม่จะได้ล็อกว่างแล้ววิ่งซ้อน)
+     */
+    public void useLock(AtomicBoolean lock) {
+        if (lock != null) {
+            this.busy = lock;
+        }
+    }
+
     public boolean tryAcquire() {
         return busy.compareAndSet(false, true);
     }

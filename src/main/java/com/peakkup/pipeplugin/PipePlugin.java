@@ -19,6 +19,7 @@ public final class PipePlugin extends JavaPlugin {
     private PipeConfig pipeConfig;
     private PipeLang lang;
     private NetworkRegistry registry;
+    private ItemTransferService transferService;
 
     @Override
     public void onEnable() {
@@ -34,8 +35,8 @@ public final class PipePlugin extends JavaPlugin {
         NetworkDiscovery discovery = new NetworkDiscovery(pipeConfig, containers);
         PipeRouter router = new PipeRouter(pipeConfig.matchMode());
         RegionExecutor regions = new RegionExecutor(foliaLib);
-        ItemTransferService transferService =
-                new ItemTransferService(regions, pipeConfig, router, lang, containers);
+        this.transferService =
+                new ItemTransferService(regions, pipeConfig, router, lang, containers, getLogger());
 
         getServer().getPluginManager().registerEvents(
                 new RedstoneTriggerListener(foliaLib, registry, discovery, transferService, pipeConfig,
@@ -51,6 +52,14 @@ public final class PipePlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        // Folia: งานของรอบที่พาดข้าม region ที่ยัง schedule ค้างอยู่จะไม่ถูกรันอีกเมื่อปลั๊กอินปิด ของในมือของรอบนั้นจึงหาย
+        // อย่างน้อยต้องไม่เงียบ (Bukkit/Paper ทุกรอบจบใน tick เดียว ค่านี้จึงเป็น 0 เสมอ)
+        if (transferService != null && lang != null) {
+            int stranded = transferService.itemsInFlight();
+            if (stranded > 0) {
+                getLogger().warning(lang.msg("transfer.in-flight-at-disable", "count", String.valueOf(stranded)));
+            }
+        }
         if (registry != null) {
             registry.clear();
         }

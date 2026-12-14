@@ -5,9 +5,12 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Loads and holds console/log messages from lang.yml so they can be localized
@@ -28,11 +31,19 @@ public final class PipeLang {
         }
         FileConfiguration loaded = YamlConfiguration.loadConfiguration(file);
 
-        // Fall back to the jar's bundled lang.yml for any key missing from the admin's copy
-        InputStream bundled = plugin.getResource("lang.yml");
-        if (bundled != null) {
-            loaded.setDefaults(YamlConfiguration.loadConfiguration(
-                    new InputStreamReader(bundled, StandardCharsets.UTF_8)));
+        // Fall back to the jar's bundled lang.yml for any key missing from the admin's copy.
+        // Closed once read: an open stream on the plugin jar is a leaked handle per enable (and keeps the
+        // jar locked on Windows after a reload).
+        try (InputStream bundled = plugin.getResource("lang.yml")) {
+            if (bundled != null) {
+                loaded.setDefaults(YamlConfiguration.loadConfiguration(
+                        new InputStreamReader(bundled, StandardCharsets.UTF_8)));
+            }
+        } catch (IOException e) {
+            Logger log = plugin.getLogger();
+            if (log != null) {
+                log.log(Level.WARNING, "Could not close the bundled lang.yml", e);
+            }
         }
         this.lang = loaded;
     }

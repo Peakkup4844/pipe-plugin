@@ -134,7 +134,11 @@ allowed-containers: all
 
 A pipe pulls items out of whatever container its sticky piston faces. Without a hook, that means anyone could point a sticky piston at a chest inside someone else's claim and drain it, because nothing else on the server would ever learn the items had moved.
 
-So every insert fires an **`InventoryMoveItemEvent`** — the same event a vanilla hopper fires. Land-protection plugins (WorldGuard, GriefPrevention, Towny, LWC) and logging plugins (CoreProtect) already listen for it, so they see and can block pipe transfers with no extra configuration. **A cancelled transfer moves nothing and loses nothing** — the items go back to the exact slots they came from.
+So every output a pipe is about to use fires **`InventoryMoveItemEvent`** — the same event a vanilla hopper fires. Land-protection plugins (WorldGuard, GriefPrevention, Towny, LWC) and logging plugins (CoreProtect) already listen for it, so they see and can block pipe transfers with no extra configuration.
+
+A pipe both pulls (like a hopper under a chest) and pushes (like a hopper feeding a chest), and protection plugins only check the side that did *not* start the move. So the event is fired twice per output — once started by the destination, which checks the source (no draining someone else's chest), and once started by the source, which checks the destination (no stuffing items into someone else's locked chest). Either one being cancelled refuses that output.
+
+The check happens **while the pipe picks the item type, before anything is taken out**, so an output a plugin refuses is skipped just like a full one: the pipe moves on to the next item type instead of getting stuck on the refused one. **A refused transfer moves nothing and loses nothing.**
 
 Turn `call-inventory-move-event` off only if your server has no claims at all, or if some plugin cancels every hopper move (a few anti-lag plugins do) and stops pipes from working.
 
@@ -154,7 +158,7 @@ Turn `call-inventory-move-event` off only if your server has no claims at all, o
 
 ## Building from source
 
-Requires a JDK 17+ on `PATH` (the included Gradle wrapper handles the rest).
+Requires a JDK 17–24 on `PATH` or in `JAVA_HOME` (the included Gradle wrapper handles the rest). The wrapper's Gradle 8.14 cannot run on JDK 25+, so if that is your default Java, point `JAVA_HOME` at a JDK 17, 21 or 24 for the build. The built jar still runs on any Java 17+ server.
 
 ```bash
 ./gradlew shadowJar        # Linux/macOS
@@ -199,9 +203,10 @@ Each pulse moves a single item type; that type is routed as follows:
 - After taking items out, the pipe **re-counts the source** and only sends them on if the source really lost exactly that many. The count comes from the plugin that owns the container when it can report one (WildChests storage units), and from the block inventory otherwise. If the numbers do not add up, everything taken is put straight back, the pulse is abandoned, and that container is ignored from then on — so an odd container can cost at most one cycle, once, instead of every pulse. Destinations are checked the same way (they are only blacklisted, never "un-inserted", since taking items back that the container did in fact keep would duplicate them).
 - The pipe layout is re-scanned on **every pulse**, so edits show up immediately — including ones that fire no block event, such as WorldEdit or `/fill`. Add a piston, then its chest, and the next pulse already uses it.
 - Triggering relies on `BlockRedstoneEvent` rising-edge detection at the sticky piston. Standard redstone inputs work either touching the piston (lever, button, repeater, dust) or one solid block away, powering a block next to the piston — handy when item frames already cover the piston's free faces.
+- Like a vanilla piston, the sticky piston ignores power coming in through its head, i.e. from the source container. Opening a trapped-chest source, or powering a barrel/dropper source, does not run the pipe and does not block its real input. Breaking or placing a power source next to a pipe input is noticed too, so the next pulse after swapping a lever is never lost.
 - A sticky piston may touch glass of several colours (pipes built side by side). It feeds the one colour that reaches an output; if more than one does, it refuses and logs a warning.
 - A pipe that looks complete but cannot run (too long, too large, or ambiguous colours) logs one console warning with its location instead of silently doing nothing.
-- A per-pipe rate limit (`min-pulse-interval-ticks`) keeps a fast redstone clock from firing hundreds of cycles a second. A cycle also never overlaps itself — a new pulse is ignored while the previous transfer is still running.
+- A per-pipe rate limit (`min-pulse-interval-ticks`) keeps a fast redstone clock from firing hundreds of cycles a second. It counts game ticks, so lag or `/tick sprint` never drops pulses that are far enough apart. A cycle also never overlaps itself — a new pulse is ignored while the previous transfer is still running.
 - A successful move plays a sound + particles at both ends (toggle with `effects`), so a working-but-empty pipe is distinguishable from a broken one. The source end plays only when something actually reached a destination; a pipe whose outputs are all full stays silent.
 - A pulse whose source is empty does no work at all, and on Paper/Folia containers are read in place instead of copied, so big sorters on fast clocks cost little per pulse.
 - A whole cycle — frame scan, take, insert, return — runs **within a single tick** whenever every container involved belongs to the region the pulse is running on, which is every pipe on Bukkit/Paper and any pipe inside one region on Folia. Nothing outside the pipe can slip into a slot mid-cycle, and a pipe answers a pulse immediately instead of several ticks later.

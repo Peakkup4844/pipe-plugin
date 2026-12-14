@@ -90,33 +90,57 @@ public final class InventoryOps {
      *
      * <p>ใช้กับกล่องที่ช่องมีหน้าที่ (ดู {@link SlotRules#removableSlots}): เตาต้องเสียของจาก
      * <b>ช่องผลลัพธ์</b>เท่านั้น — ถ้าไล่ทุกช่อง เหล็กที่บังเอิญอยู่ช่องวัตถุดิบจะถูกดูดออกไปด้วย
+     *
+     * <p><b>ช่องที่กองเกินขนาด</b> (คำสั่ง / ปลั๊กอินที่ซ้อนยาไว้ 16 ขวด) จะไม่ถูกดูดออกแค่บางส่วน: ส่วนที่เหลือต้อง
+     * เขียนกลับด้วย setItem ซึ่งของ vanilla บีบกองให้ไม่เกินขนาดช่อง = ส่วนเกินหายไปเฉย ๆ แล้วด่านนับของก็ไปขึ้นบัญชีดำ
+     * กล่องธรรมดา — ข้ามช่องนั้นไป (ดูดยกกองได้ตามปกติถ้าเพดานรอบนี้พอ)
+     *
+     * <p>ถ้าเขียนช่องพังกลางทาง จะคืนของที่ดูดไปแล้วกลับช่องเดิมก่อนโยน exception ต่อ ไม่งั้นของในมือหายไปพร้อม exception
      */
     public static Taken removeUpTo(Inventory inv, ItemStack proto, int max, int[] from) {
         int removed = 0;
         List<int[]> slots = new ArrayList<>();
-        ItemStack[] contents = inv.getContents();
-        int n = from == null ? contents.length : from.length;
-        for (int k = 0; k < n && removed < max; k++) {
-            int i = from == null ? k : from[k];
-            if (i < 0 || i >= contents.length) {
-                continue;
+        try {
+            ItemStack[] contents = inv.getContents();
+            int cap = slotCap(inv, proto);
+            int n = from == null ? contents.length : from.length;
+            for (int k = 0; k < n && removed < max; k++) {
+                int i = from == null ? k : from[k];
+                if (i < 0 || i >= contents.length) {
+                    continue;
+                }
+                ItemStack s = contents[i];
+                if (s == null || s.getType() == Material.AIR || s.getAmount() <= 0) {
+                    continue;
+                }
+                if (!same(proto, s)) {
+                    continue;
+                }
+                int take = Math.min(s.getAmount(), max - removed);
+                int rest = s.getAmount() - take;
+                if (rest > cap) {
+                    continue; // กองเกินขนาด: เขียนส่วนที่เหลือกลับแล้วถูกตัดทิ้ง -> ไม่แตะช่องนี้
+                }
+                if (rest <= 0) {
+                    inv.setItem(i, null);
+                } else {
+                    // ไม่แก้ s ตรง ๆ: s อาจเป็น mirror ของของจริงในกล่อง ถ้า setItem พังหลังแก้ไปแล้ว ของจะหายโดยไม่มีบันทึก
+                    ItemStack left = s.clone();
+                    left.setAmount(rest);
+                    inv.setItem(i, left);
+                }
+                removed += take; // บันทึกหลังเขียนสำเร็จเท่านั้น — ตอนคืนของจะได้ไม่เสกของที่ไม่เคยออกมา
+                slots.add(new int[]{i, take});
             }
-            ItemStack s = contents[i];
-            if (s == null || s.getType() == Material.AIR || s.getAmount() <= 0) {
-                continue;
+        } catch (RuntimeException | Error e) {
+            if (removed > 0) {
+                try {
+                    restoreToOriginalSlots(inv, proto, removed, slots);
+                } catch (RuntimeException | Error again) {
+                    e.addSuppressed(again);
+                }
             }
-            if (!same(proto, s)) {
-                continue;
-            }
-            int take = Math.min(s.getAmount(), max - removed);
-            removed += take;
-            slots.add(new int[]{i, take});
-            if (take >= s.getAmount()) {
-                inv.setItem(i, null);
-            } else {
-                s.setAmount(s.getAmount() - take);
-                inv.setItem(i, s);
-            }
+            throw e;
         }
         return new Taken(removed, slots);
     }

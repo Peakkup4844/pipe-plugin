@@ -516,6 +516,60 @@ class InventoryOpsTest {
     }
 
     @Test
+    void aPartialTakeFromAnOverstackedSlotIsSkippedSoNothingIsClampedAway() {
+        // กองเกินขนาด (คำสั่ง / ปลั๊กอินซ้อนของ): เขียนส่วนที่เหลือกลับด้วย setItem แล้ว vanilla ตัดให้ไม่เกินช่อง
+        // = ของหายเฉย ๆ แล้วด่านนับของก็ขึ้นบัญชีดำกล่องธรรมดา — ต้องไม่แตะช่องนั้นเลย
+        ItemStack[] slots = new ItemStack[9];
+        slots[0] = new ItemStack(Material.DIAMOND, 100);
+        slots[4] = new ItemStack(Material.DIAMOND, 10);
+        Inventory inv = fakeInventory(slots);
+
+        InventoryOps.Taken taken = InventoryOps.removeUpTo(inv, new ItemStack(Material.DIAMOND, 1), 32);
+
+        assertEquals(10, taken.total(), "ดูดได้เฉพาะช่องปกติ");
+        assertEquals(100, slots[0].getAmount(), "ช่องที่กองเกินขนาดไม่ถูกแตะ");
+        assertNull(slots[4]);
+    }
+
+    @Test
+    void anOverstackedSlotCanStillBeEmptiedWhole() {
+        ItemStack[] slots = new ItemStack[9];
+        slots[0] = new ItemStack(Material.DIAMOND, 100);
+        Inventory inv = fakeInventory(slots);
+
+        InventoryOps.Taken taken = InventoryOps.removeUpTo(inv, new ItemStack(Material.DIAMOND, 1), 128);
+
+        assertEquals(100, taken.total(), "ยกทั้งกองได้ ไม่มีส่วนที่ต้องเขียนกลับ");
+        assertNull(slots[0]);
+    }
+
+    @Test
+    void removeUpToPutsBackWhatItTookWhenAWriteFails() {
+        // เขียนช่องที่สองพัง (inventory ของปลั๊กอิน) — ของจากช่องแรกที่ดูดไปแล้วต้องกลับที่เดิม ไม่หายไปกับ exception
+        ItemStack[] slots = new ItemStack[9];
+        slots[1] = new ItemStack(Material.DIAMOND, 10);
+        slots[5] = new ItemStack(Material.DIAMOND, 10);
+        Inventory inv = mock(Inventory.class);
+        when(inv.getSize()).thenReturn(slots.length);
+        when(inv.getContents()).thenAnswer(i -> slots.clone());
+        when(inv.getItem(anyInt())).thenAnswer(i -> slots[(int) i.getArgument(0)]);
+        java.util.concurrent.atomic.AtomicInteger writes = new java.util.concurrent.atomic.AtomicInteger();
+        doAnswer(i -> {
+            if (writes.incrementAndGet() == 2) {
+                throw new IllegalStateException("plugin inventory refused the write");
+            }
+            slots[(int) i.getArgument(0)] = i.getArgument(1);
+            return null;
+        }).when(inv).setItem(anyInt(), any());
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> InventoryOps.removeUpTo(inv, new ItemStack(Material.DIAMOND, 1), 15));
+
+        assertEquals(20, totalOf(slots, Material.DIAMOND), "ไม่มีของหาย");
+        assertEquals(10, slots[1].getAmount(), "ของที่ดูดไปแล้วกลับช่องเดิม");
+    }
+
+    @Test
     void stacksOfSplitsByTheItemsOwnStackSize() {
         ItemStack[] pearls = InventoryOps.stacksOf(new ItemStack(Material.ENDER_PEARL, 1), 40);
         assertEquals(3, pearls.length);

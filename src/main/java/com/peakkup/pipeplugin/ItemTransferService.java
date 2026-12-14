@@ -15,9 +15,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -33,21 +36,33 @@ import java.util.logging.Logger;
  */
 public final class ItemTransferService {
 
-    private static final Logger LOG = Logger.getLogger("PipePlugin");
-
     private final RegionExecutor regions;
     private final PipeConfig config;
     private final PipeRouter router;
     private final PipeLang lang;
     private final ContainerAccess containers;
+    /** logger ของปลั๊กอิน (มี prefix [PipePlugin]) — Logger.getLogger("PipePlugin") เฉย ๆ บน Spigot ไม่มีชื่อปลั๊กอินกำกับ */
+    private final Logger log;
+
+    /**
+     * งานที่ของยังอยู่ในมือ (ดูดออกมาแล้ว ยังคืน/ส่งไม่จบ) — บน Folia ถ้าปลั๊กอินถูกปิดระหว่างรอบที่พาดข้าม region
+     * งานที่ schedule ค้างไว้จะไม่ถูกรันอีกเลย ของในมือจึงหายแบบไม่มีใครรู้ PipePlugin#onDisable ใช้ชุดนี้บอกแอดมินว่าหายไปกี่ชิ้น
+     */
+    private final Set<TypeJob> inFlight = ConcurrentHashMap.newKeySet();
 
     public ItemTransferService(RegionExecutor regions, PipeConfig config, PipeRouter router,
                                PipeLang lang, ContainerAccess containers) {
+        this(regions, config, router, lang, containers, Logger.getLogger("PipePlugin"));
+    }
+
+    public ItemTransferService(RegionExecutor regions, PipeConfig config, PipeRouter router,
+                               PipeLang lang, ContainerAccess containers, Logger log) {
         this.regions = regions;
         this.config = config;
         this.router = router;
         this.lang = lang;
         this.containers = containers;
+        this.log = log;
     }
 
     /** งานย้ายของหนึ่งชนิดต่อหนึ่งรอบ */
@@ -57,17 +72,32 @@ public final class ItemTransferService {
         final List<int[]> sourceSlots;  // ช่องต้นทางที่ดูดมา {slot, amount} — ใช้คืนกลับที่เดิม
         final Inventory sourceInventory; // ใช้ประกอบ InventoryMoveItemEvent เท่านั้น (อาจเป็น null)
         final int taken;                // ดูดออกมาทั้งหมดกี่ชิ้น — เทียบกับ remaining ตอนคืนของ = ส่งถึงจริงไหม
+        /** output ที่ปลั๊กอินอื่นอนุญาตไปแล้วตอนเลือกชนิด — ตอนใส่จึงไม่ต้องยิง InventoryMoveItemEvent ซ้ำ */
+        final Set<PipeOutput> approved;
         int remaining;                  // ยังเหลือต้องส่งอีกกี่ชิ้น
 
         TypeJob(ItemStack proto, int taken, List<PipeOutput> outputs, List<int[]> sourceSlots,
-                Inventory sourceInventory) {
+                Inventory sourceInventory, Set<PipeOutput> approved) {
             this.proto = proto;
             this.taken = taken;
             this.remaining = taken;
             this.outputs = outputs;
             this.sourceSlots = sourceSlots;
             this.sourceInventory = sourceInventory;
+            this.approved = approved;
         }
+    }
+
+    /**
+     * ของที่ยังค้างอยู่ในมือของรอบที่ยังไม่จบ (ชิ้น) — เรียกตอนปิดปลั๊กอิน: บน Bukkit/Paper ทุกรอบจบใน tick เดียวจึงเป็น 0
+     * เสมอ บน Folia คือของของรอบที่พาดข้าม region ที่ scheduler จะไม่รันต่อแล้ว (หาย)
+     */
+    public int itemsInFlight() {
+        int n = 0;
+        for (TypeJob job : inFlight) {
+            n += Math.max(0, job.remaining);
+        }
+        return n;
     }
 
     public void transfer(PipeNetwork net) {
@@ -79,10 +109,10 @@ public final class ItemTransferService {
         //  2) extract บน region ต้นทาง -> distribute -> whenComplete(release)
         // ทุก path ที่พัง (schedule ไม่ติด / future จบแบบ exception) ต้อง release
         try {
-            FrameIndex.buildAsync(regions, net, lang).whenComplete((frames, err) -> {
+            FrameIndex.buildAsync(regions, net, lang, log).whenComplete((frames, err) -> {
                 if (err != null || frames == null) {
                     net.release();
-                    LOG.log(Level.WARNING, lang.msg("transfer.frame-scan-failed"), err);
+                    log.log(Level.WARNING, lang.msg("transfer.frame-scan-failed"), err);
                     return;
                 }
                 try {
@@ -90,17 +120,17 @@ public final class ItemTransferService {
                             .exceptionally(e -> {
                                 // task body ไม่เคยรันสำเร็จ (extractAndDistribute จัดการ release เองไม่ได้)
                                 net.release();
-                                LOG.log(Level.WARNING, lang.msg("transfer.extract-task-failed"), e);
+                                log.log(Level.WARNING, lang.msg("transfer.extract-task-failed"), e);
                                 return null;
                             });
                 } catch (RuntimeException | Error e) {
                     net.release();
-                    LOG.log(Level.WARNING, lang.msg("transfer.schedule-failed"), e);
+                    log.log(Level.WARNING, lang.msg("transfer.schedule-failed"), e);
                 }
             });
         } catch (RuntimeException | Error e) {
             net.release();
-            LOG.log(Level.WARNING, lang.msg("transfer.schedule-failed"), e);
+            log.log(Level.WARNING, lang.msg("transfer.schedule-failed"), e);
         }
     }
 
@@ -110,12 +140,13 @@ public final class ItemTransferService {
         try {
             jobs = extract(net, frames);
         } catch (RuntimeException | Error e) {
-            // อะไรก็ตามที่พังในเฟสดูด (เช่น world unload) ต้องปลด busy
-            // ไม่งั้นท่อจะค้างถาวร (ของยังอยู่ต้นทาง = ไม่หาย)
+            // อะไรก็ตามที่พังในเฟสดูด (เช่น world unload) ต้องปลด busy ไม่งั้นท่อจะค้างถาวร
+            // ของที่ดูดออกมาแล้วถูกคืนไปก่อนที่ exception จะหลุดมาถึงตรงนี้ (ดู removeUpTo / extract)
             net.release();
-            LOG.log(Level.WARNING, lang.msg("transfer.extract-phase-failed"), e);
+            log.log(Level.WARNING, lang.msg("transfer.extract-phase-failed"), e);
             return;
         }
+        inFlight.addAll(jobs);
         distribute(net, jobs);
     }
 
@@ -166,7 +197,19 @@ public final class ItemTransferService {
 
             // เพดานต่อรอบ: ปกติ items-per-cycle; แต่ของที่ stack ไม่ได้ (maxStackSize<=1) ส่งได้แค่ 1 ชิ้น
             int cap = proto.getMaxStackSize() <= 1 ? 1 : config.itemsPerCycle();
+
+            // ถามปลั๊กอินป้องกัน/กรองของ "ก่อนดูด" (เหมือน hopper ที่ถามก่อนย้ายจริง): output ที่ถูกปฏิเสธถูกตัดทิ้ง
+            // ถ้าไม่เหลือเลยก็ข้ามไปชนิดถัดไปเหมือนปลายทางเต็ม — เดิมรู้ผลหลังดูดออกมาแล้ว ชนิดที่ถูกปฏิเสธทุก output
+            // จึงถูกเลือก-ดูด-ยกเลิก-คืนวนทุก pulse และของชนิดอื่นที่อยู่หลังมันไม่มีวันได้ไป
+            Set<PipeOutput> approved = new HashSet<>();
+            int planned = Math.min(cap, InventoryOps.countMatching(source, proto));
+            outputs = allowedNow(net, source, proto, planned, outputs, destInventories, approved);
+            if (outputs.isEmpty()) {
+                continue;
+            }
+
             BigInteger before = containers.trueCount(net.sourceContainer(), source, proto);
+            // removeUpTo คืนของที่ดูดไปแล้วกลับช่องเดิมเองถ้าพังกลางทาง
             InventoryOps.Taken taken =
                     InventoryOps.removeUpTo(source, proto, cap, SlotRules.removableSlots(kind, proto));
             if (taken.total() <= 0) {
@@ -181,13 +224,20 @@ public final class ItemTransferService {
             //   ข) "หักจริงแต่วาดกลับ" — ปลั๊กอินหักจำนวนจริงไปแล้วแต่วาดสต๊ากเดิมคืน -> ทิ้ง = ของหาย
             // เราถือของอยู่ในมือ ณ จุดนี้ จึงต้อง "ยัดกลับทั้งหมด" เสมอ — ห้ามทิ้งเด็ดขาด
             // แล้วขึ้นบัญชีดำกล่องนี้ถาวร ความเสียหายจึงถูกจำกัดไว้ที่รอบเดียวต่อกล่อง ไม่ใช่ทุก pulse
-            BigInteger removed =
-                    before.subtract(containers.trueCount(net.sourceContainer(), source, proto));
+            BigInteger removed;
+            try {
+                removed = before.subtract(containers.trueCount(net.sourceContainer(), source, proto));
+            } catch (RuntimeException | Error e) {
+                // นับซ้ำไม่ได้ แต่ของถูกดูดออกมาอยู่ในมือแล้ว: ต้องคืนก่อนทิ้งรอบนี้ ไม่งั้นหายไปพร้อม exception
+                returnLeftovers(net, Collections.singletonList(new TypeJob(proto, taken.total(),
+                        Collections.emptyList(), taken.slots(), source, Collections.emptySet())));
+                throw e;
+            }
             if (!removed.equals(BigInteger.valueOf(taken.total()))) {
-                returnLeftovers(net, Collections.singletonList(new TypeJob(
-                        proto, taken.total(), Collections.emptyList(), taken.slots(), source)));
-                if (containers.distrust(net.sourceContainer())) {
-                    LOG.warning(lang.msg("transfer.source-not-conserved",
+                returnLeftovers(net, Collections.singletonList(new TypeJob(proto, taken.total(),
+                        Collections.emptyList(), taken.slots(), source, Collections.emptySet())));
+                if (containers.distrust(net.sourceContainer(), source)) {
+                    log.warning(lang.msg("transfer.source-not-conserved",
                             "loc", describe(net.sourceContainer()),
                             "inv", source.getClass().getSimpleName(),
                             "took", String.valueOf(taken.total()),
@@ -199,9 +249,50 @@ public final class ItemTransferService {
             // ได้ชนิดที่จะส่งแล้ว -> คืน job เดียว แล้วหยุด (ไม่ส่งชนิดอื่นในรอบนี้)
             // เอฟเฟกต์ที่ต้นทางย้ายไปเล่นตอนคืนของ — เมื่อรู้แล้วว่ามีของถึงปลายทางจริง (ดู returnLeftovers)
             return Collections.singletonList(
-                    new TypeJob(proto, taken.total(), outputs, taken.slots(), source));
+                    new TypeJob(proto, taken.total(), outputs, taken.slots(), source, approved));
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * output ที่ปลั๊กอินอื่น (ป้องกันพื้นที่ / กรองของของ hopper) ยอมให้ของชนิดนี้ไปถึง — ถามตอนเลือกชนิด ก่อนดูดของจริง
+     * ด้วยจำนวนที่ตั้งใจจะย้าย ตัวที่ผ่านถูกจดไว้ใน {@code approved} เพื่อไม่ยิงอีเวนต์ซ้ำตอนใส่
+     *
+     * <p>ถามได้เฉพาะปลายทางที่เธรดนี้อ่านกล่องได้ (Bukkit/Paper = ทุกตัว, Folia = region เดียวกับต้นทาง)
+     * ปลายทางคนละ region ยังถูกถามตอนใส่ตามเดิม ({@link #allowedByListeners})
+     */
+    private List<PipeOutput> allowedNow(PipeNetwork net, Inventory source, ItemStack proto, int amount,
+                                        List<PipeOutput> outputs, Map<Location, Inventory> destInventories,
+                                        Set<PipeOutput> approved) {
+        if (!config.callInventoryMoveEvent() || source == null) {
+            return outputs;
+        }
+        List<PipeOutput> allowed = new ArrayList<>(outputs.size());
+        for (PipeOutput out : outputs) {
+            Location dest = out.destContainer();
+            Inventory inv = null;
+            if (regions.ownsCurrentThread(dest)) {
+                try {
+                    if (destInventories.containsKey(dest)) {
+                        inv = destInventories.get(dest);
+                    } else {
+                        inv = inventoryAt(dest);
+                        destInventories.put(dest, inv);
+                    }
+                } catch (RuntimeException ex) {
+                    inv = null; // อ่านไม่ได้ -> ให้ตอนใส่ตัดสินเหมือนเดิม
+                }
+            }
+            if (inv == null) {
+                allowed.add(out);
+                continue;
+            }
+            if (callMoveEvents(source, proto, amount, inv)) {
+                approved.add(out);
+                allowed.add(out);
+            }
+        }
+        return allowed;
     }
 
     /**
@@ -272,7 +363,7 @@ public final class ItemTransferService {
         // (ถ้าปล่อยให้ exception ลามผ่าน thenCompose เฟสคืนของจะถูกข้าม = ของที่ดูดมาแล้วหาย)
         chain.handle((v, e) -> {
                     if (e != null) {
-                        LOG.log(Level.WARNING, lang.msg("transfer.insert-phase-error"), e);
+                        log.log(Level.WARNING, lang.msg("transfer.insert-phase-error"), e);
                     }
                     return null;
                 })
@@ -286,10 +377,11 @@ public final class ItemTransferService {
                         for (TypeJob job : jobs) {
                             stranded += Math.max(0, job.remaining);
                         }
-                        LOG.log(Level.WARNING, lang.msg("transfer.return-schedule-failed",
+                        log.log(Level.WARNING, lang.msg("transfer.return-schedule-failed",
                                 "loc", describe(net.sourceContainer()),
                                 "count", String.valueOf(stranded)), e);
                     }
+                    jobs.forEach(inFlight::remove);
                 });
     }
 
@@ -308,13 +400,13 @@ public final class ItemTransferService {
                 return;
             }
             // ให้ปลั๊กอินป้องกันพื้นที่/บันทึกประวัติได้เห็นและยับยั้งได้ ก่อนที่ของจะขยับจริง
-            if (!allowedByListeners(net, job, inv)) {
+            if (!allowedByListeners(net, job, out, inv)) {
                 return;
             }
             before = containers.trueCount(dest, inv, job.proto);
         } catch (RuntimeException ex) {
             // ยังไม่ได้แตะปลายทางเลย -> ของยังอยู่ในมือครบ เฟสคืนของจะส่งกลับต้นทาง
-            LOG.log(Level.WARNING, lang.msg("transfer.insert-failed"), ex);
+            log.log(Level.WARNING, lang.msg("transfer.insert-failed"), ex);
             return;
         }
 
@@ -325,12 +417,22 @@ public final class ItemTransferService {
             // hopper ใส่ได้ผ่านด้านที่ output piston ประกบ — ดู ContainerAccess#insert
             int left = containers.insert(dest, inv, out.entryFace(), job.proto, sent);
             inserted = sent - left;
-            job.remaining = left;
         } catch (RuntimeException ex) {
             // ใส่พังกลางคัน: อาจใส่ลงไปได้บางส่วนแล้ว จึงต้อง "วัดของจริง" เอา
             // ถ้าเดามั่ว ๆ ว่าไม่เข้าเลยแล้วคืนต้นทางทั้งก้อน จะกลายเป็น dupe เท่าที่เข้าไปแล้ว
-            LOG.log(Level.WARNING, lang.msg("transfer.insert-failed"), ex);
-            job.remaining = sent - gainOf(dest, inv, job.proto, before, sent);
+            log.log(Level.WARNING, lang.msg("transfer.insert-failed"), ex);
+            int gained = gainOf(dest, inv, job.proto, before, sent);
+            if (gained < 0) {
+                // ใส่พังแล้วนับซ้ำก็ไม่ได้: ไม่มีทางรู้ว่าเข้าไปเท่าไหร่ — คืนต้นทางทั้งหมด (ของไม่หาย) แต่ขึ้นบัญชีดำกล่องนี้
+                // ทันที ถ้ามันเก็บไปบางส่วนจริง ความเสียหายจะจบที่รอบเดียว ไม่ใช่ dupe ซ้ำทุก pulse
+                gained = 0;
+                if (containers.distrust(dest, inv)) {
+                    log.warning(lang.msg("transfer.dest-unverifiable",
+                            "loc", describe(dest),
+                            "inv", inv.getClass().getSimpleName()));
+                }
+            }
+            job.remaining = sent - gained;
             return;
         }
 
@@ -338,16 +440,18 @@ public final class ItemTransferService {
         // ไม่สมมาตรกับฝั่งต้นทางโดยตั้งใจ: ตรงนี้ของ "ออกจากมือเราไปแล้ว" ถ้าเดาว่ามันไม่ได้เก็บ
         // แล้วดึงกลับไปคืนต้นทาง แต่จริง ๆ มันเก็บไว้ = dupe ทันที จึงได้แค่ตรวจจับ + ขึ้นบัญชีดำ
         // ไม่พยายามกู้ของรอบนี้ ผลคือแย่ที่สุด = เสียหายรอบเดียวต่อกล่อง แล้วไม่แตะมันอีกเลย
+        // ด้วยเหตุผลเดียวกัน ถ้ากล่อง "เก็บจริงมากกว่าที่บอก" ส่วนเกินนั้นห้ามคืนต้นทาง (มันอยู่ในกล่องแล้ว)
         int gained = gainOf(dest, inv, job.proto, before, sent);
-        if (gained != inserted && containers.distrust(dest)) {
-            LOG.warning(lang.msg("transfer.dest-not-conserved",
+        job.remaining = sent - Math.max(inserted, gained);
+        if (gained != inserted && containers.distrust(dest, inv)) {
+            log.warning(lang.msg("transfer.dest-not-conserved",
                     "loc", describe(dest),
                     "inv", inv.getClass().getSimpleName(),
                     "sent", String.valueOf(inserted),
-                    "gained", String.valueOf(gained)));
+                    "gained", gained < 0 ? "?" : String.valueOf(gained)));
         }
 
-        if (inserted > 0) {
+        if (sent > job.remaining) {
             // มีของเข้าปลายทางจริง -> เอฟเฟกต์ที่ปลายทาง (เราอยู่บน region ปลายทางอยู่แล้ว)
             playEffect(dest);
         }
@@ -361,42 +465,61 @@ public final class ItemTransferService {
      * sticky piston ไปจ่อกล่องในเขตของคนอื่นแล้วดูดของออกมาได้เลย โดยไม่มีอะไรขวางและไม่มีล็อก
      * — ช่องโหว่แบบเดียวกับ hopper ลอดเข้าเขต ซึ่งเซิร์ฟทั่วไปกันไว้ผ่านอีเวนต์นี้อยู่แล้ว
      *
-     * <p>ยิงหนึ่งครั้งต่อหนึ่ง output ด้วยจำนวนทั้งก้อน (ไม่ใช่ทีละชิ้น) — ปลั๊กอินป้องกันดูตำแหน่ง
-     * ต้นทาง/ปลายทางเป็นหลัก ไม่ได้ดูจำนวน จึงได้ผลเหมือนกันแต่ถูกกว่ามาก
-     *
-     * <p><b>initiator = ปลายทาง</b> ({@code isSourceInitiator = false}) แบบเดียวกับ hopper ที่ดูดของจาก
-     * กล่องข้างบน เพราะปลั๊กอินป้องกันตัดสินจาก initiator ว่าต้องตรวจฝั่งไหน: LWC ตรวจเฉพาะ
-     * destination เมื่อ initiator คือ source ("dropper ฝากของ") และ WorldGuard ข้ามการตรวจ source
-     * เมื่อ initiator เป็นกล่องเดียวกับ source — ถ้าส่ง true กล่องต้นทางในเขตคนอื่นจะไม่ถูกตรวจเลย
-     * ซึ่งคือช่องโหว่ "ดูดของออกจากเขต" ที่อีเวนต์นี้มีไว้ปิดตั้งแต่แรก
+     * <p>ส่วนใหญ่ถูกถามไปแล้วตั้งแต่ตอนเลือกชนิด ({@link #allowedNow}) — ตรงนี้เหลือเฉพาะ output ที่ตอนนั้นอ่านกล่องไม่ได้
+     * (คนละ region บน Folia) เพื่อไม่ยิงซ้ำกับ output ที่อนุญาตไปแล้ว
      *
      * <p><b>Folia:</b> ยิงเฉพาะเมื่อกล่องต้นทางอยู่ใน region เดียวกับที่เรากำลังรันอยู่ เพราะ listener
      * ของคนอื่นอาจไปอ่าน {@code event.getSource()} ซึ่งเป็น inventory ของอีก region = ผิดกฎเธรดของ
      * Folia ท่อข้าม region จริง ๆ จึงข้ามการยิงอีเวนต์ไป (ระบุไว้ใน config.yml)
      */
-    private boolean allowedByListeners(PipeNetwork net, TypeJob job, Inventory dest) {
+    private boolean allowedByListeners(PipeNetwork net, TypeJob job, PipeOutput out, Inventory dest) {
         Inventory source = job.sourceInventory;
-        if (!config.callInventoryMoveEvent() || source == null) {
+        if (!config.callInventoryMoveEvent() || source == null || job.approved.contains(out)) {
             return true;
         }
         if (!regions.ownsCurrentThread(net.sourceContainer())) {
             return true;
         }
+        return callMoveEvents(source, job.proto, job.remaining, dest);
+    }
+
+    /**
+     * ยิง {@link InventoryMoveItemEvent} <b>สองครั้ง</b> — false = ครั้งใดครั้งหนึ่งถูกยกเลิก
+     *
+     * <p>ยิงด้วยจำนวนทั้งก้อน (ไม่ใช่ทีละชิ้น) — ปลั๊กอินป้องกันดูตำแหน่งต้นทาง/ปลายทางเป็นหลัก ไม่ได้ดูจำนวน
+     *
+     * <p>ปลั๊กอินป้องกันตัดสินจาก initiator ว่าต้องตรวจฝั่งไหน และตรวจแค่ฝั่งที่<b>ไม่ใช่</b> initiator: WorldGuard ตรวจ
+     * source เมื่อ initiator ไม่ใช่ source และตรวจ target โดยใช้ initiator เป็นต้นเหตุ (ถ้า initiator คือ target เอง = ผ่านเสมอ),
+     * LWC ตรวจ destination เมื่อ initiator คือ source ไม่งั้นตรวจ source — อีเวนต์เดียวจึงปิดได้แค่ทางเดียว:
+     * <ul>
+     *   <li>initiator = ปลายทาง ({@code false}, แบบ hopper ที่ดูดของจากกล่องข้างบน) — ตรวจฝั่งต้นทาง
+     *       กัน "เอา sticky piston ไปจ่อกล่องในเขตคนอื่นแล้วดูดของออก"</li>
+     *   <li>initiator = ต้นทาง ({@code true}, แบบ hopper ที่ดันของเข้ากล่อง) — ตรวจฝั่งปลายทาง
+     *       กัน "เอา output piston ไปจ่อกล่องที่ล็อกไว้แล้วยัดของเข้าไป" (เดิมยิงแค่แบบแรก ทางนี้จึงเปิดโล่ง)</li>
+     * </ul>
+     * ท่อเป็นทั้งตัวดูดและตัวดัน จึงต้องผ่านทั้งสองแบบ เหมือน hopper ในตำแหน่งเดียวกัน
+     */
+    private boolean callMoveEvents(Inventory source, ItemStack proto, int amount, Inventory dest) {
         try {
-            ItemStack moved = job.proto.clone();
-            moved.setAmount(job.remaining);
-            InventoryMoveItemEvent event = new InventoryMoveItemEvent(source, moved, dest, false);
-            Bukkit.getPluginManager().callEvent(event);
-            return !event.isCancelled();
+            for (boolean sourceInitiated : new boolean[]{false, true}) {
+                ItemStack moved = proto.clone();
+                moved.setAmount(Math.max(1, amount));
+                InventoryMoveItemEvent event = new InventoryMoveItemEvent(source, moved, dest, sourceInitiated);
+                Bukkit.getPluginManager().callEvent(event);
+                if (event.isCancelled()) {
+                    return false;
+                }
+            }
+            return true;
         } catch (Throwable t) {
             // อีเวนต์พัง (listener ของคนอื่นโยน exception / API ต่างเวอร์ชัน) -> ปล่อยผ่าน
             // ห้ามให้ของค้างในมือเพราะปลั๊กอินอื่นพัง
-            LOG.log(Level.WARNING, lang.msg("transfer.move-event-failed"), t);
+            log.log(Level.WARNING, lang.msg("transfer.move-event-failed"), t);
             return true;
         }
     }
 
-    /** ของชนิดนี้ในกล่องเพิ่มขึ้นจริงกี่ชิ้น (บีบให้อยู่ในช่วง 0..sent เผื่ออ่านค่าไม่ได้) */
+    /** ของชนิดนี้ในกล่องเพิ่มขึ้นจริงกี่ชิ้น (บีบให้อยู่ในช่วง 0..sent) — -1 = นับไม่ได้ (ผู้เรียกต้องตัดสินเอง) */
     private int gainOf(Location loc, Inventory inv, ItemStack proto, BigInteger before, int sent) {
         try {
             BigInteger gained = containers.trueCount(loc, inv, proto).subtract(before);
@@ -406,7 +529,7 @@ public final class ItemTransferService {
             // storage unit เก็บได้เกิน int -> เทียบบน BigInteger ก่อนค่อยแปลง ไม่งั้น overflow
             return gained.compareTo(BigInteger.valueOf(sent)) >= 0 ? sent : gained.intValue();
         } catch (RuntimeException ex) {
-            return 0; // อ่านไม่ได้ -> ถือว่าไม่เข้าเลย แล้วคืนต้นทาง (ของไม่หาย)
+            return -1;
         }
     }
 
@@ -426,7 +549,14 @@ public final class ItemTransferService {
         try {
             putBack(net, jobs);
         } catch (RuntimeException ex) {
-            LOG.log(Level.WARNING, lang.msg("transfer.return-failed"), ex);
+            // job.remaining ถูกล้างเป็น 0 ก็ต่อเมื่อของได้ที่ไปจริงแล้ว ที่เหลือจึงเป็นของที่ค้างในมือตอนพัง (อย่างมาก)
+            int stranded = 0;
+            for (TypeJob job : jobs) {
+                stranded += Math.max(0, job.remaining);
+            }
+            log.log(Level.WARNING, lang.msg("transfer.return-failed",
+                    "loc", describe(net.sourceContainer()),
+                    "count", String.valueOf(stranded)), ex);
         }
         if (delivered) {
             playEffect(net.sourceContainer()); // อยู่บน region ต้นทางอยู่แล้ว
@@ -443,8 +573,14 @@ public final class ItemTransferService {
         // 1) คืนเข้า "ช่องเดิม" ที่ดูดออกมาก่อน — ถ้าปลายทางเต็มสนิท ผังกล่องต้นทางจะเหมือนเดิมเป๊ะ
         //    (ไม่งั้น addItem จะยัดลงช่องแรกที่ว่าง = ของค่อย ๆ ถูกยุบมารวมช่องต้น ๆ ทุก pulse)
         //    crafter: ข้ามช่องที่ผู้เล่นเพิ่งปิดระหว่างรอบ (setItem ของ vanilla จะเปิดช่องนั้นคืน)
+        //    แท่นปรุงยา: ข้ามช่องขวดที่มีของแล้ว (ช่องละชิ้นเดียว — คืนทับ/เติมเพิ่มไม่ได้)
         if (source != null) {
-            boolean[] skip = layout.kind() == SlotRules.Kind.CRAFTER ? layout.disabled() : null;
+            boolean[] skip = null;
+            if (layout.kind() == SlotRules.Kind.CRAFTER) {
+                skip = layout.disabled();
+            } else if (layout.kind() == SlotRules.Kind.BREWING) {
+                skip = occupiedBottleSlots(source);
+            }
             for (TypeJob job : jobs) {
                 job.remaining = InventoryOps.restoreToOriginalSlots(
                         source, job.proto, job.remaining, job.sourceSlots, skip);
@@ -452,6 +588,7 @@ public final class ItemTransferService {
         }
 
         // 2) ส่วนที่คืนช่องเดิมไม่ได้ (ถูกยึดไประหว่างรอบ) -> ยัดที่อื่นในต้นทาง
+        //    ล้าง remaining หลังของได้ที่ไปแล้วเท่านั้น: ถ้าพังกลางทาง returnLeftovers จะบอกได้ว่าค้างกี่ชิ้น
         if (source != null && layout.slotted()) {
             // เตา / แท่นปรุงยา / crafter: addItem ยัดลงช่องไหนก็ได้ (ผลลัพธ์กลับเข้าช่องวัตถุดิบจนเตาตัน,
             // ยาลงช่องวัตถุดิบ, ช่องที่ปิดของ crafter ถูกเปิด) -> ใช้เฉพาะช่องที่ของ "กลับเข้าได้ถูกกฎ"
@@ -462,11 +599,11 @@ public final class ItemTransferService {
                 }
                 int[] plan = SlotRules.planReturn(layout, job.proto, job.remaining, source.getContents(),
                         InventoryOps.slotCap(source, job.proto));
-                int left = job.remaining - InventoryOps.addToSlots(source, job.proto, plan);
-                job.remaining = 0;
-                if (left > 0) {
-                    dropItems(sourceLoc, Arrays.asList(InventoryOps.stacksOf(job.proto, left)));
+                job.remaining -= InventoryOps.addToSlots(source, job.proto, plan);
+                if (job.remaining > 0) {
+                    dropItems(sourceLoc, Arrays.asList(InventoryOps.stacksOf(job.proto, job.remaining)));
                 }
+                job.remaining = 0;
             }
             return;
         }
@@ -475,7 +612,6 @@ public final class ItemTransferService {
         for (TypeJob job : jobs) {
             if (job.remaining > 0) {
                 Collections.addAll(toReturn, InventoryOps.stacksOf(job.proto, job.remaining));
-                job.remaining = 0;
             }
         }
         if (toReturn.isEmpty()) {
@@ -490,11 +626,24 @@ public final class ItemTransferService {
         } else {
             dropItems(sourceLoc, toReturn);
         }
+        for (TypeJob job : jobs) {
+            job.remaining = 0;
+        }
+    }
+
+    /** ช่องขวด (0-2) ของแท่นปรุงยาที่มีของอยู่แล้ว — vanilla ให้ช่องละชิ้นเดียว จึงห้ามคืนของทับหรือเติมเพิ่ม */
+    private static boolean[] occupiedBottleSlots(Inventory stand) {
+        boolean[] occupied = new boolean[3];
+        int size = stand.getSize();
+        for (int slot = 0; slot < occupied.length && slot < size; slot++) {
+            ItemStack s = stand.getItem(slot);
+            occupied[slot] = s != null && s.getType() != Material.AIR && s.getAmount() > 0;
+        }
+        return occupied;
     }
 
     private static String describe(Location loc) {
-        String world = loc.getWorld() == null ? "?" : loc.getWorld().getName();
-        return world + " " + loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ();
+        return ContainerAccess.describe(loc);
     }
 
     /**
@@ -533,13 +682,15 @@ public final class ItemTransferService {
     }
 
     private void dropItems(Location loc, Iterable<ItemStack> items) {
-        if (loc.getWorld() == null) {
-            return; // world ไม่โหลด -> ทิ้งไม่ได้ (หลีกเลี่ยง NPE); ของจะหายในเคสสุดขอบนี้เท่านั้น
+        World world = ContainerAccess.worldOf(loc);
+        if (world == null) {
+            // world ถูก unload -> ทิ้งไม่ได้ ต้องโยนให้ returnLeftovers เตือนพร้อมจำนวนที่ค้าง (เงียบ = ของหายโดยไม่มีใครรู้)
+            throw new IllegalStateException("World unloaded at " + describe(loc));
         }
         Location drop = loc.clone().add(0.5, 1.0, 0.5);
         for (ItemStack item : items) {
             if (item != null && item.getType() != Material.AIR && item.getAmount() > 0) {
-                loc.getWorld().dropItemNaturally(drop, item);
+                world.dropItemNaturally(drop, item);
             }
         }
     }

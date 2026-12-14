@@ -2,11 +2,13 @@ package com.peakkup.pipeplugin;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.DoubleChestInventory;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
@@ -425,13 +427,57 @@ public final class ContainerAccess {
         return loc != null && distrusted.add(key(loc));
     }
 
+    /**
+     * เหมือน {@link #distrust(Location)} แต่รู้ inventory ที่จับได้ว่านับไม่ตรงด้วย: double chest ใช้ inventory ก้อนเดียวกัน
+     * ผ่านบล็อกสองก้อน ถ้าขึ้นบัญชีดำแค่ซีกที่ท่อแตะ ท่ออีกเส้นที่แตะอีกซีกจะเสียหายได้อีกรอบ ("รอบเดียวต่อกล่อง" ไม่จริง)
+     * จึงขึ้นบัญชีดำทั้งสองซีก
+     *
+     * @return ผลของตำแหน่ง loc เท่านั้น (true = เพิ่งถูกขึ้นบัญชีดำครั้งแรก) ใช้กันการเตือนซ้ำเหมือนเดิม
+     */
+    public boolean distrust(Location loc, Inventory inv) {
+        boolean first = distrust(loc);
+        if (inv instanceof DoubleChestInventory chest) {
+            for (Inventory half : new Inventory[]{chest.getLeftSide(), chest.getRightSide()}) {
+                try {
+                    distrust(half == null ? null : half.getLocation());
+                } catch (RuntimeException ignored) {
+                    // อ่านตำแหน่งซีกนั้นไม่ได้ -> ขึ้นบัญชีดำได้เท่าที่รู้
+                }
+            }
+        }
+        return first;
+    }
+
     /** true = กล่องนี้ถูกขึ้นบัญชีดำแล้ว */
     public boolean isDistrusted(Location loc) {
         return loc != null && distrusted.contains(key(loc));
     }
 
     private static String key(Location loc) {
-        String world = loc.getWorld() == null ? "?" : loc.getWorld().getName();
-        return world + ':' + loc.getBlockX() + ',' + loc.getBlockY() + ',' + loc.getBlockZ();
+        World world = worldOf(loc);
+        return (world == null ? "?" : world.getName()) + ':' + loc.getBlockX() + ',' + loc.getBlockY() + ','
+                + loc.getBlockZ();
+    }
+
+    /**
+     * โลกของตำแหน่งนี้ หรือ null ถ้าไม่มี/ถูก unload ไปแล้ว — {@link Location#getWorld()} ไม่คืน null เมื่อโลกถูก unload
+     * แต่<b>โยน</b> {@code IllegalArgumentException("World unloaded")} เช็ค {@code == null} เฉย ๆ จึงไม่เคยทำงาน
+     */
+    public static World worldOf(Location loc) {
+        if (loc == null) {
+            return null;
+        }
+        try {
+            return loc.getWorld();
+        } catch (IllegalArgumentException unloaded) {
+            return null;
+        }
+    }
+
+    /** "world x,y,z" สำหรับข้อความ log — ใช้ได้แม้โลกถูก unload ไปแล้ว */
+    public static String describe(Location loc) {
+        World world = worldOf(loc);
+        return (world == null ? "?" : world.getName()) + " " + loc.getBlockX() + "," + loc.getBlockY() + ","
+                + loc.getBlockZ();
     }
 }
