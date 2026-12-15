@@ -73,7 +73,7 @@ Supported glass: clear `GLASS`, `TINTED_GLASS`, and all 16 `*_STAINED_GLASS` blo
 
 ## Installation
 
-1. Drop `PipePlugin-1.0.3.jar` into your server's `plugins/` folder.
+1. Drop `PipePlugin-1.0.4.jar` into your server's `plugins/` folder.
 2. Start the server. `plugins/PipePlugin/config.yml` and `lang.yml` are generated.
 
 ---
@@ -165,7 +165,7 @@ Requires a JDK 17–24 on `PATH` or in `JAVA_HOME` (the included Gradle wrapper 
 .\gradlew.bat shadowJar    # Windows
 ```
 
-Output: `build/libs/PipePlugin-1.0.3.jar`
+Output: `build/libs/PipePlugin-1.0.4.jar`
 
 ---
 
